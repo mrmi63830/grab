@@ -3,6 +3,8 @@
 Resumable, segmented video downloader for YouTube, Instagram, X, Threads,
 Facebook, TikTok and any other site `yt-dlp` supports.
 
+**All commands and usage: see [COMMANDS.md](COMMANDS.md).**
+
 ## Install
 
 ```powershell
