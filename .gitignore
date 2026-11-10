@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# grab runtime files
+*.grabjson
+.grab-tmp/
+*.log
+*.err
+
+# editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

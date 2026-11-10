@@ -1,0 +1,629 @@
+#!/usr/bin/env python3
+"""grab - a resumable, segmented video downloader.
+
+Usage:
+    grab                       pick a platform, paste a link, choose quality
+    grab <url>                 same, platform auto-detected from the link
+    grab list                  show downloads (and their progress)
+    grab resume [id]           continue an incomplete download
+    grab config                show settings
+    grab config set key value  change a setting
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from grabcore import __version__, state, ui
+from grabcore.engine import DownloadError, SegmentedDownloader
+from grabcore.sources import (
+    Choice,
+    Stream,
+    YtdlpError,
+    build_generic_choice,
+    build_youtube_choices,
+    detect_platform,
+    fetch_info,
+    guess_title,
+    has_subtitles,
+    is_youtube,
+    ytdlp_bin,
+)
+from grabcore.ui import BOLD, CYAN, DIM, GREEN, GREY, RED, RESET, YELLOW, color
+from grabcore.util import (
+    CONFIG_PATH,
+    ensure_dest,
+    human_size,
+    load_config,
+    sanitize,
+    save_config,
+    setup_console,
+    unique_path,
+)
+
+APP = "grab"
+
+
+# --------------------------------------------------------------------------
+# helpers
+# --------------------------------------------------------------------------
+def banner() -> None:
+    print(color(f"\n  {APP} {__version__}  ", GREY) + color("resumable video downloader", DIM))
+
+
+def die(msg: str, code: int = 1) -> None:
+    print(color(f"\n  error: {msg}\n", RED))
+    sys.exit(code)
+
+
+def ask(prompt: str) -> str:
+    try:
+        return input(color(f"  {prompt}: ", CYAN)).strip()
+    except EOFError:
+        return ""
+
+
+def format_ids(choice: Choice) -> list[str]:
+    return [s.format_id for s in choice.streams]
+
+
+def stream_ext(stream: Stream) -> str:
+    ext = (stream.fmt.get("ext") or "").lower()
+    if not ext:
+        ext = "m4a" if stream.kind == "audio" else "mp4"
+    if ext == "webm" and stream.kind == "audio":
+        return "webm"
+    return ext
+
+
+def run_ytdlp_download(url: str, format_id: str, out_tmpl: Path, cfg: dict) -> Path:
+    """Fallback for HLS / manifest streams that cannot be byte-ranged."""
+    cmd = [ytdlp_bin(), "-f", format_id, "--no-warnings", "--continue", "--no-part"]
+    if cfg.get("cookies_from_browser"):
+        cmd += ["--cookies-from-browser", cfg["cookies_from_browser"]]
+    cmd += ["-o", str(out_tmpl), url]
+    proc = subprocess.run(cmd)
+    if proc.returncode != 0:
+        raise DownloadError("yt-dlp could not download this stream")
+    stem = out_tmpl.name.split("%(ext)s")[0]
+    for cand in sorted(out_tmpl.parent.glob(stem + "*")):
+        if cand.is_file():
+            return cand
+    raise DownloadError("downloaded stream not found on disk")
+
+
+def download_subs(url: str, dest: Path, title: str, cfg: dict) -> None:
+    cmd = [
+        ytdlp_bin(),
+        "--skip-download",
+        "--write-subs",
+        "--write-auto-subs",
+        "--sub-langs",
+        "en,ur,hi,en-orig",
+        "--no-warnings",
+        "-o",
+        str(dest / f"{title}.%(ext)s"),
+        url,
+    ]
+    if cfg.get("cookies_from_browser"):
+        cmd += ["--cookies-from-browser", cfg["cookies_from_browser"]]
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=180)
+    except Exception:
+        return
+
+    # convert whatever landed to .srt and drop the .vtt copies
+    try:
+        for item in dest.iterdir():
+            if not item.is_file():
+                continue
+            if not item.name.startswith(title) or item.suffix.lower() != ".vtt":
+                continue
+            target = item.with_suffix(".srt")
+            if convert_vtt_to_srt(item, target):
+                item.unlink(missing_ok=True)
+            print(color(f"  subtitles saved: {target.name}", DIM))
+    except Exception:
+        pass
+
+
+def convert_vtt_to_srt(src: Path, dst: Path) -> bool:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return False
+    proc = subprocess.run(
+        [ffmpeg, "-y", "-loglevel", "error", "-i", str(src), str(dst)],
+        capture_output=True,
+    )
+    return proc.returncode == 0 and dst.exists()
+
+
+def merge_streams(video: Path, audio: Path, output: Path) -> Path:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise DownloadError("ffmpeg not found on PATH (needed to merge video+audio)")
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-loglevel",
+        "error",
+        "-i",
+        str(video),
+        "-i",
+        str(audio),
+        "-c",
+        "copy",
+        "-movflags",
+        "+faststart",
+        str(output),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    if proc.returncode != 0:
+        raise DownloadError(
+            "ffmpeg merge failed: " + (proc.stderr.strip().splitlines() or ["?"])[-1]
+        )
+    return output
+
+
+# --------------------------------------------------------------------------
+# download pipeline
+# --------------------------------------------------------------------------
+def run_choice(
+    url: str,
+    info: dict,
+    choice: Choice,
+    cfg: dict,
+    entry: dict | None = None,
+    platform: str = "YouTube",
+) -> Path:
+    dest = ensure_dest(cfg)
+    title = sanitize(guess_title(info))
+    streams_plan = []
+    for stream in choice.streams:
+        ext = stream_ext(stream)
+        name = f"{stream.kind}-{stream.format_id}.{ext}"
+        streams_plan.append(
+            {
+                "format_id": stream.format_id,
+                "kind": stream.kind,
+                "ext": ext,
+                "file": str(dest / ".grab-tmp" / "__eid__" / name),
+            }
+        )
+
+    if entry is None and choice.kind != "subs":
+        entry = state.find_reusable(url, [p["format_id"] for p in streams_plan])
+    if entry is None:
+        entry = {
+            "id": state.new_id(),
+            "url": url,
+            "title": title,
+            "platform": platform,
+        }
+    eid = entry["id"]
+    for plan in streams_plan:
+        plan["file"] = plan["file"].replace("__eid__", eid)
+
+    work = dest / ".grab-tmp" / eid
+    work.mkdir(parents=True, exist_ok=True)
+
+    if choice.kind == "subs":
+        print(color(f"\n  downloading subtitles for: {title}", CYAN))
+        download_subs(url, dest, title, cfg)
+        if state.get_entry(eid):
+            state.update_entry(eid, status="done", title=title, path=str(dest))
+        else:
+            state.add_entry({**entry, "status": "done", "path": str(dest)})
+        return dest
+
+    entry.update(
+        {
+            "status": "downloading",
+            "title": title,
+            "streams": streams_plan,
+            "workdir": str(work),
+            "kind": choice.kind,
+        }
+    )
+    if state.get_entry(eid):
+        state.update_entry(eid, **{k: entry[k] for k in entry if k != "id"})
+    else:
+        entry = state.add_entry(entry)
+
+    print()
+    print(color(f"  {title}", BOLD))
+    print(color(f"  {platform}  |  {choice.label}", DIM))
+    print(color(f"  saving to {dest}", DIM))
+    print()
+
+    paths: dict[str, Path] = {}
+    total_all = sum((s.fmt.get("filesize") or s.fmt.get("filesize_approx") or 0) for s in choice.streams)
+
+    try:
+        for idx, (stream, plan) in enumerate(zip(choice.streams, streams_plan), start=1):
+            path = Path(plan["file"])
+            label = f"[{idx}/{len(choice.streams)}] {stream.kind}"
+            if stream.is_direct:
+                size = stream.fmt.get("filesize") or stream.fmt.get("filesize_approx")
+                dl = SegmentedDownloader(
+                    url=stream.fmt["url"],
+                    path=path,
+                    total=size,
+                    headers=stream.fmt.get("http_headers") or {},
+                    connections=cfg["connections"],
+                    retries=cfg["retries"],
+                    label=label,
+                )
+                dl.run()
+            else:
+                print(color(f"  {label}: using yt-dlp (streaming manifest)", YELLOW))
+                got = run_ytdlp_download(
+                    url, stream.format_id, work / f"{stream.kind}-%(ext)s", cfg
+                )
+                path = got
+                streams_plan[idx - 1]["file"] = str(got)
+            paths[stream.kind] = path
+            print(color(f"  {stream.kind} complete  {human_size(path.stat().st_size)}", GREEN))
+
+        # ---- assemble output
+        final_dir = dest
+        if len(paths) == 2 and {"video", "audio"} <= set(paths):
+            out = unique_path(final_dir / f"{title}.mp4")
+            print(color("  merging video + audio ...", DIM))
+            merge_streams(paths["video"], paths["audio"], out)
+        elif "video" in paths:
+            src = paths["video"]
+            out = unique_path(final_dir / f"{title}.mp4")
+            shutil.move(str(src), str(out))
+        elif "audio" in paths:
+            src = paths["audio"]
+            out = unique_path(final_dir / f"{title}.{src.suffix.lstrip('.') or 'm4a'}")
+            shutil.move(str(src), str(out))
+        else:
+            src = list(paths.values())[0]
+            out = unique_path(final_dir / f"{title}{src.suffix}")
+            shutil.move(str(src), str(out))
+
+        if choice.kind == "av" and has_subtitles(info):
+            download_subs(url, dest, title, cfg)
+
+        shutil.rmtree(work, ignore_errors=True)
+        try:
+            (dest / ".grab-tmp").rmdir()
+        except OSError:
+            pass
+        state.update_entry(
+            eid,
+            status="done",
+            path=str(out),
+            size=out.stat().st_size,
+            streams=streams_plan,
+        )
+        print()
+        print(color(f"  done  {out.name}", GREEN + BOLD))
+        print(color(f"  {human_size(out.stat().st_size)}  ->  {out.parent}", DIM))
+        print()
+        return out
+
+    except KeyboardInterrupt:
+        state.update_entry(eid, status="incomplete")
+        print(color("\n\n  stopped - progress saved", YELLOW))
+        print(color(f"  continue later with:  grab resume {eid}", DIM))
+        raise SystemExit(130)
+    except Exception as exc:
+        state.update_entry(eid, status="error", error=str(exc))
+        print(color(f"\n  failed: {exc}", RED))
+        print(color(f"  retry with:  grab resume {eid}", DIM))
+        raise
+
+
+# --------------------------------------------------------------------------
+# interactive flows
+# --------------------------------------------------------------------------
+def fetch_info_auto(url: str, cfg: dict) -> dict:
+    """Fetch metadata; if the site wants a session, borrow browser cookies."""
+    configured = cfg.get("cookies_from_browser")
+    try:
+        return fetch_info(url, configured)
+    except YtdlpError as exc:
+        if configured:
+            raise
+        low = str(exc).lower()
+        if not any(
+            k in low
+            for k in ("cookie", "login", "logged-in", "sign in", "bot", "rate-limit")
+        ):
+            raise
+        for browser in ("edge", "chrome", "firefox", "brave", "chromium", "opera"):
+            try:
+                info = fetch_info(url, browser)
+            except Exception:
+                continue
+            print(color(f"  using cookies from {browser}", DIM))
+            return info
+        raise
+
+
+def pick_choice(choices: list[Choice], title: str, auto: bool = False) -> Choice:
+    if auto or not sys.stdin.isatty():
+        return choices[0]
+    labels = [c.label for c in choices]
+    idx = ui.select(title, labels)
+    return choices[idx]
+
+
+def flow_interactive(url: str, auto_best: bool = False) -> None:
+    cfg = load_config()
+    platform = detect_platform(url)
+
+    print(color(f"\n  fetching info  ({platform}) ...", DIM))
+    info = fetch_info_auto(url, cfg)
+
+    if is_youtube(info):
+        choices = build_youtube_choices(info)
+        if not choices:
+            die("no downloadable formats found")
+        choice = pick_choice(choices, "What do you want to download?", auto_best)
+    else:
+        choice = build_generic_choice(info)
+        print(color(f"  {platform}: highest quality selected automatically", DIM))
+
+    run_choice(url, info, choice, cfg, platform=platform)
+
+
+def flow_platform_menu() -> None:
+    from grabcore.sources import PLATFORMS
+
+    names = [p[0] for p in PLATFORMS] + ["Other / direct link"]
+    idx = ui.select("Select platform", names)
+    if idx == len(names) - 1:
+        url = ask("Paste link")
+    else:
+        url = ask(f"Paste {names[idx]} link")
+    if not url:
+        print(color("  no link given", YELLOW))
+        return
+    flow_interactive(url)
+
+
+def flow_resume(entry_id: str | None = None) -> None:
+    cfg = load_config()
+    items = state.load_history()
+    targets = [
+        e
+        for e in items
+        if e.get("status") in ("downloading", "incomplete", "error")
+        and (entry_id is None or e.get("id") == entry_id)
+    ]
+    if not targets:
+        print(color("  nothing to resume", DIM))
+        return
+
+    for entry in targets:
+        print()
+        print(color(f"  resuming {entry.get('title') or entry['url']}", CYAN))
+        try:
+            info = fetch_info_auto(entry["url"], cfg)
+        except YtdlpError as exc:
+            print(color(f"  skipped: {exc}", RED))
+            continue
+
+        formats = {str(f.get("format_id")): f for f in info.get("formats") or []}
+        streams = []
+        missing = False
+        for plan in entry.get("streams") or []:
+            fmt = formats.get(str(plan.get("format_id")))
+            if not fmt:
+                missing = True
+                continue
+            streams.append(Stream(fmt, plan.get("kind") or "video"))
+        if missing or not streams:
+            print(
+                color(
+                    "  this version of the stream is no longer offered by the site - "
+                    "start it again with: grab <url>",
+                    YELLOW,
+                )
+            )
+            state.update_entry(entry["id"], status="error")
+            continue
+
+        choice = Choice(
+            label=entry.get("title") or "resume",
+            streams=streams,
+            kind=entry.get("kind") or "av",
+        )
+        try:
+            run_choice(
+                entry["url"],
+                info,
+                choice,
+                cfg,
+                entry=entry,
+                platform=entry.get("platform") or "Unknown",
+            )
+        except Exception:
+            continue
+
+
+# --------------------------------------------------------------------------
+# commands
+# --------------------------------------------------------------------------
+def entry_progress(entry: dict) -> tuple[int, int]:
+    done = 0
+    total = 0
+    for plan in entry.get("streams") or []:
+        sp = Path(str(plan.get("file")) + ".grabjson")
+        if not sp.exists():
+            continue
+        try:
+            data = json.loads(sp.read_text(encoding="utf-8"))
+            total += int(data.get("total") or 0)
+            done += sum(int(c.get("done") or 0) for c in data.get("chunks") or [])
+        except Exception:
+            continue
+    return done, total
+
+
+def cmd_list() -> None:
+    items = state.load_history()
+    if not items:
+        print(color("\n  no downloads yet\n", DIM))
+        return
+    print()
+    print(color(f"  {'ID':<10}{'STATUS':<13}{'SIZE':<16}TITLE", BOLD))
+    print(color("  " + "-" * 82, GREY))
+    for e in reversed(items[-40:]):
+        status_txt = e.get("status", "?")
+        color_code = {
+            "done": GREEN,
+            "downloading": CYAN,
+            "incomplete": YELLOW,
+            "error": RED,
+        }.get(status_txt, DIM)
+        if status_txt in ("downloading", "incomplete"):
+            done, total = entry_progress(e)
+            if total:
+                size_txt = f"{done / total * 100:.0f}% ({human_size(done)})"
+            elif e.get("size"):
+                size_txt = human_size(e.get("size"))
+            else:
+                size_txt = "partial"
+        else:
+            size_txt = human_size(e.get("size"))
+        title = (e.get("title") or e.get("url") or "")[:46]
+        print(
+            f"  {e.get('id', ''):<10}"
+            f"{color(status_txt, color_code):<22}"
+            f"{size_txt:<16}{title}"
+        )
+    print()
+    pending = [e for e in items if e.get("status") in ("downloading", "incomplete", "error")]
+    if pending:
+        print(color(f"  {len(pending)} unfinished - continue with: grab resume", DIM))
+        print()
+
+
+def cmd_config(args: list[str]) -> None:
+    cfg = load_config()
+    if not args:
+        print()
+        print(color(f"  config file: {CONFIG_PATH}", DIM))
+        for k, v in cfg.items():
+            print(f"  {k:<22} {v}")
+        print()
+        return
+    if args[0] == "set" and len(args) >= 3:
+        key, value = args[1], args[2]
+        if key not in cfg:
+            die(f"unknown setting: {key}")
+        if key == "connections":
+            value = int(value)
+        elif key == "retries":
+            value = int(value)
+        elif key in ("dest", "cookies_from_browser"):
+            value = str(value)
+        cfg[key] = value
+        save_config(cfg)
+        print(color(f"  {key} = {value}", GREEN))
+        return
+    die("usage: grab config set <key> <value>")
+
+
+def usage() -> None:
+    print(
+        f"""
+  {APP} {__version__} - resumable segmented video downloader
+
+  usage:
+    grab                      choose a platform, paste a link
+    grab <url>                download (platform auto-detected)
+    grab -y <url>             skip menus, take the best quality
+    grab list                 show downloads
+    grab resume [id]          continue an incomplete download
+    grab config               show settings
+    grab config set k v       e.g. grab config set connections 24
+
+  notes:
+    YouTube asks which quality to grab.
+    Instagram / X / Threads / Facebook / TikTok always take the best quality.
+
+  files: {load_config()['dest']}
+"""
+    )
+
+
+def main(argv: list[str]) -> None:
+    setup_console()
+    auto_best = False
+    args = []
+    for a in argv:
+        if a in ("-y", "--yes", "--best"):
+            auto_best = True
+        else:
+            args.append(a)
+    argv = args
+
+    if not argv:
+        banner()
+        flow_platform_menu()
+        return
+
+    cmd = argv[0].lower()
+    if cmd in ("-h", "--help", "help"):
+        usage()
+        return
+    if cmd in ("-v", "--version"):
+        print(f"{APP} {__version__}")
+        return
+    if cmd == "list":
+        cmd_list()
+        return
+    if cmd == "resume":
+        flow_resume(argv[1] if len(argv) > 1 else None)
+        return
+    if cmd == "config":
+        cmd_config(argv[1:])
+        return
+
+    url = argv[0]
+    if not url.lower().startswith(("http://", "https://")):
+        if "." in url and " " not in url:
+            url = "https://" + url
+        else:
+            die("that does not look like a link")
+    banner()
+    try:
+        flow_interactive(url, auto_best=auto_best)
+    except YtdlpError as exc:
+        msg = str(exc)
+        low = msg.lower()
+        if any(k in low for k in ("logged-in", "login", "cookies", "sign in", "rate-limit")):
+            print(
+                color(
+                    "  hint: this site wants a logged-in session. Run once:\n"
+                    "        grab config set cookies_from_browser chrome\n"
+                    "        (or: edge / firefox / brave)",
+                    YELLOW,
+                )
+            )
+        die(msg)
+    except DownloadError as exc:
+        die(str(exc))
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except KeyboardInterrupt:
+        print(color("\n  cancelled", YELLOW))
+        sys.exit(130)
