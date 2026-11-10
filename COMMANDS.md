@@ -117,22 +117,8 @@ khatam ho jayegi.
 
 ---
 
-## 8. Git / GitHub (repo update)
 
-```powershell
-cd C:\Users\meji1\Desktop\grab
-git status
-git add -A
-git commit -m "message"
-git push
-git log --oneline -5
-```
-
-Repo (private): https://github.com/mrmi63830/grab
-
----
-
-## 9. Troubleshooting
+## 8. Troubleshooting
 
 | Masla | Hal |
 | --- | --- |
@@ -146,7 +132,7 @@ Repo (private): https://github.com/mrmi63830/grab
 
 ---
 
-## 10. How the engine works (short)
+## 9. How the engine works (short)
 
 - Har stream 1–8 MB chunks mein tooti hai.
 - 16 parallel connections (configurable) data laate hain.
