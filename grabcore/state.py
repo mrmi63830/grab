@@ -61,6 +61,15 @@ def get_entry(entry_id: str) -> dict | None:
     return None
 
 
+def find_by_url(url: str) -> list[dict]:
+    return [item for item in load_history() if item.get("url") == url]
+
+
+def delete_entry(entry_id: str) -> None:
+    items = [item for item in load_history() if item.get("id") != entry_id]
+    save_history(items)
+
+
 def find_reusable(url: str, format_ids: list[str]) -> dict | None:
     """Return an unfinished entry for the same url + same formats, if any."""
     wanted = set(format_ids)

@@ -1,17 +1,17 @@
 # grab — Complete Command Reference
 
-Sab commands kisi bhi folder se chalti hain (global `grab` command).
+Every command works from any folder (global `grab` command).
 
 ---
 
 ## 1. Download
 
-| Command | Kaam |
+| Command | Description |
 | --- | --- |
-| `grab` | Platform list dikhata hai → link paste → quality select → download |
-| `grab <link>` | Platform link se auto-detect hota hai |
-| `grab -y <link>` | Koi menu nahi, seedha best quality |
-| `grab --best <link>` | `-y` jaisa hi |
+| `grab` | Show platform list → paste link → choose quality → download |
+| `grab <link>` | Platform is detected from the link |
+| `grab -y <link>` | No menus, best quality |
+| `grab --best <link>` | Same as `-y` |
 
 ### Examples
 
@@ -29,16 +29,53 @@ grab -y "https://www.youtube.com/watch?v=XXXXXXX"
 
 ---
 
-## 2. Manage
+## 2. Duplicate link check
 
-| Command | Kaam |
+`grab` remembers every link it has seen in `%LOCALAPPDATA%\grab\history.json`.
+
+When you pass a link that is already in history:
+
+**Already finished**
+
+```
+already downloaded:
+Me at the zoo
+C:\Users\meji1\Documents\Download vids\Me at the zoo.mp4  (521 KB)
+
+What do you want?
+> Show in Explorer
+  Download again
+  Cancel
+```
+
+**Partially downloaded**
+
+```
+this link was already started:
+Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film
+progress: 20%  (138 MB / 679 MB)
+last active: 11 Nov 2026 20:11
+
+What do you want?
+> Resume from 20%
+  Start over (delete partial data)
+  Cancel
+```
+
+With `-y` (or when not running interactively) it resumes automatically
+without asking. Use `grab list` to review everything.
+
+---
+
+## 3. Manage
+
+| Command | Description |
 | --- | --- |
-| `grab list` | Saare downloads + progress % |
-| `grab resume` | Saare adhoore downloads continue |
-| `grab resume <id>` | Sirf ek specific download continue |
+| `grab list` | All downloads with progress % |
+| `grab resume` | Continue every unfinished download |
+| `grab resume <id>` | Continue one specific download |
 
-`resume` ke baad wahi bytes continue hote hain jo pehle download ho chuke the —
-zero se shuru nahi hota.
+Resume continues from the bytes already on disk. Nothing restarts from zero.
 
 ```powershell
 grab list
@@ -48,14 +85,14 @@ grab resume a1b2c3d4
 
 ---
 
-## 3. Config
+## 4. Config
 
-| Command | Kaam |
+| Command | Description |
 | --- | --- |
-| `grab config` | Current settings dikhao |
+| `grab config` | Show current settings |
 | `grab config set connections 24` | Parallel connections (1–32, default 16) |
 | `grab config set retries 8` | Chunk retry attempts (default 6) |
-| `grab config set dest "D:\Videos"` | Save folder badlo |
+| `grab config set dest "D:\Videos"` | Change save folder |
 | `grab config set cookies_from_browser chrome` | Browser cookies (chrome / edge / firefox / brave / opera) |
 
 ```powershell
@@ -67,7 +104,7 @@ grab config set cookies_from_browser chrome
 
 ---
 
-## 4. Help
+## 5. Help
 
 ```powershell
 grab --help
@@ -76,67 +113,67 @@ grab --version
 
 ---
 
-## 5. Install / Reinstall
+## 6. Install / Reinstall
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "C:\Users\meji1\Desktop\grab\install.ps1"
 ```
 
-Install ke baad **naya terminal** kholna zaroori hai.
+Open a **new terminal** after installing.
 
 Requirements: `python`, `yt-dlp`, `ffmpeg`.
 
 ---
 
-## 6. Behavior
+## 7. Behavior
 
 | Site | Quality |
 | --- | --- |
-| YouTube (videos / shorts) | Arrow-key menu — 720p / 480p / 360p / audio / subtitles, sizes ke saath |
-| Instagram, X, Threads, Facebook, TikTok, other | Highest quality, koi sawal nahi |
+| YouTube (videos / shorts) | Arrow-key menu — 720p / 480p / 360p / audio / subtitles, with sizes |
+| Instagram, X, Threads, Facebook, TikTok, other | Highest quality, no questions asked |
 
-- **Ctrl+C** → download rukta hai, progress save ho jata hai.
-- **PC band / net cut** → `grab resume` chalao, wahin se continue.
-- **Subtitles** (`en`, `ur`, `hi`) available hon to `.srt` mein saath aati hain.
-- Video + audio alag download ho kar **MP4** mein merge hote hain.
+- **Ctrl+C** stops the download and saves progress.
+- **PC off / network drop** → run `grab resume`, it continues where it stopped.
+- **Subtitles** (`en`, `ur`, `hi`) are saved as `.srt` when available.
+- Video and audio are downloaded separately and merged into **MP4**.
 
 ---
 
-## 7. Files aur folders
+## 8. Files and folders
 
-| Cheez | Path |
+| Item | Path |
 | --- | --- |
 | Downloaded videos | `C:\Users\meji1\Documents\Download vids` |
-| Adhoore parts | `...\Download vids\.grab-tmp\` |
+| In-progress parts | `...\Download vids\.grab-tmp\` |
 | Config + history | `%LOCALAPPDATA%\grab\` |
 | Source code | `C:\Users\meji1\Desktop\grab` |
 | Global command shim | `%LOCALAPPDATA%\grab\bin\grab.cmd` |
 
-**Zaroori:** adhoore download ka `.grab-tmp` folder delete na karo, warna progress
-khatam ho jayegi.
+**Important:** do not delete the `.grab-tmp` folder of an unfinished download —
+that removes the saved progress.
 
 ---
 
+## 9. Troubleshooting
 
-## 8. Troubleshooting
-
-| Masla | Hal |
+| Problem | Fix |
 | --- | --- |
-| `grab` command not found | Naya terminal kholo, ya `install.ps1` dobara chalao |
+| `grab` command not found | Open a new terminal, or run `install.ps1` again |
 | "Sign in to confirm you're not a bot" | `grab config set cookies_from_browser chrome` |
-| Instagram/X login maang raha hai | `grab config set cookies_from_browser edge` |
-| Speed slow | `grab config set connections 24` |
-| Download atak gaya | Ctrl+C → `grab resume` |
-| `ffmpeg not found` | ffmpeg PATH mein add karo |
-| Stream expire ho gayi | `grab <link>` dobara chalao (naya download) |
+| Instagram / X asks for login | `grab config set cookies_from_browser edge` |
+| Slow download | `grab config set connections 24` |
+| Download stuck | Ctrl+C, then `grab resume` |
+| `ffmpeg not found` | Add ffmpeg to PATH |
+| Stream URL expired | Run `grab <link>` again (fresh download) |
+| Wrong quality downloaded | Run `grab <link>` and pick again; choose "Download again" if asked |
 
 ---
 
-## 9. How the engine works (short)
+## 10. How the engine works (short)
 
-- Har stream 1–8 MB chunks mein tooti hai.
-- 16 parallel connections (configurable) data laate hain.
-- Har chunk apni progress `.grabjson` mein save karta hai.
-- Failed/short chunk sirf apne hisse se dobara aata hai — poora file ya chunk
-  shuru se nahi.
-- Aakhir mein size verify hota hai, phir ffmpeg merge karta hai.
+- Every stream is split into 1–8 MB chunks.
+- 16 parallel connections (configurable) fetch the chunks.
+- Each chunk saves its own progress to `.grabjson`.
+- A failed or short chunk is retried from its own offset — never the whole
+  file, never from the start of the chunk.
+- File size is verified at the end, then ffmpeg merges video and audio.

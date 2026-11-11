@@ -353,6 +353,131 @@ def fetch_info_auto(url: str, cfg: dict) -> dict:
         raise
 
 
+def confirm_existing(entry: dict, auto: bool = False) -> tuple[str, dict | None]:
+    """Ask what to do when the same link is already in history.
+
+    Returns ("new" | "resume" | "restart" | "cancel", entry).
+    """
+    status = entry.get("status") or "?"
+    title = entry.get("title") or entry.get("url") or "this link"
+    done, total = entry_progress(entry)
+    pct = (done / total * 100) if total else 0.0
+    path = Path(entry.get("path") or "")
+    file_ok = bool(entry.get("path")) and path.exists()
+
+    if status == "done" and file_ok:
+        print()
+        print(color("  already downloaded:", YELLOW))
+        print(color(f"  {title}", BOLD))
+        print(color(f"  {path}  ({human_size(path.stat().st_size)})", DIM))
+        if auto or not sys.stdin.isatty():
+            print(color("  skipping (use a different link or delete the file to redo)", DIM))
+            return "cancel", entry
+        idx = ui.select(
+            "What do you want?",
+            ["Show in Explorer", "Download again", "Cancel"],
+        )
+        if idx == 0:
+            try:
+                subprocess.run(["explorer", "/select,", str(path)])
+            except Exception:
+                pass
+            return "cancel", entry
+        if idx == 1:
+            return "new", entry
+        return "cancel", entry
+
+    if status in ("downloading", "incomplete", "error") and (total or done):
+        where = f"{human_size(done)}"
+        if total:
+            where += f" / {human_size(total)}"
+        print()
+        print(color("  this link was already started:", YELLOW))
+        print(color(f"  {title}", BOLD))
+        print(color(f"  progress: {pct:.0f}%  ({where})", DIM))
+        if entry.get("updated"):
+            print(
+                color(
+                    "  last active: "
+                    + time.strftime("%d %b %Y %H:%M", time.localtime(entry["updated"])),
+                    DIM,
+                )
+            )
+        if auto or not sys.stdin.isatty():
+            print(color("  resuming from saved progress", DIM))
+            return "resume", entry
+        idx = ui.select(
+            "What do you want?",
+            [
+                f"Resume from {pct:.0f}%" if total else "Resume download",
+                "Start over (delete partial data)",
+                "Cancel",
+            ],
+        )
+        if idx == 0:
+            return "resume", entry
+        if idx == 1:
+            return "restart", entry
+        return "cancel", entry
+
+    return "new", entry
+
+
+def wipe_entry(entry: dict) -> None:
+    work = entry.get("workdir")
+    if work and Path(work).exists():
+        shutil.rmtree(work, ignore_errors=True)
+    state.delete_entry(entry.get("id", ""))
+    print(color("  partial data removed, starting fresh", DIM))
+
+
+def resume_entry(entry: dict, cfg: dict) -> None:
+    print()
+    print(color(f"  resuming {entry.get('title') or entry['url']}", CYAN))
+    try:
+        info = fetch_info_auto(entry["url"], cfg)
+    except YtdlpError as exc:
+        print(color(f"  skipped: {exc}", RED))
+        return
+
+    formats = {str(f.get("format_id")): f for f in info.get("formats") or []}
+    streams: list[Stream] = []
+    missing = False
+    for plan in entry.get("streams") or []:
+        fmt = formats.get(str(plan.get("format_id")))
+        if not fmt:
+            missing = True
+            continue
+        streams.append(Stream(fmt, plan.get("kind") or "video"))
+    if missing or not streams:
+        print(
+            color(
+                "  this stream version is no longer offered by the site - "
+                "start again with: grab <url>",
+                YELLOW,
+            )
+        )
+        state.update_entry(entry["id"], status="error")
+        return
+
+    choice = Choice(
+        label=entry.get("title") or "resume",
+        streams=streams,
+        kind=entry.get("kind") or "av",
+    )
+    try:
+        run_choice(
+            entry["url"],
+            info,
+            choice,
+            cfg,
+            entry=entry,
+            platform=entry.get("platform") or "Unknown",
+        )
+    except Exception:
+        pass
+
+
 def pick_choice(choices: list[Choice], title: str, auto: bool = False) -> Choice:
     if auto or not sys.stdin.isatty():
         return choices[0]
@@ -364,6 +489,17 @@ def pick_choice(choices: list[Choice], title: str, auto: bool = False) -> Choice
 def flow_interactive(url: str, auto_best: bool = False) -> None:
     cfg = load_config()
     platform = detect_platform(url)
+
+    known = state.find_by_url(url)
+    if known:
+        action, entry = confirm_existing(known[-1], auto_best)
+        if action == "cancel":
+            return
+        if action == "resume" and entry:
+            resume_entry(entry, cfg)
+            return
+        if action == "restart" and entry:
+            wipe_entry(entry)
 
     print(color(f"\n  fetching info  ({platform}) ...", DIM))
     info = fetch_info_auto(url, cfg)
@@ -409,50 +545,7 @@ def flow_resume(entry_id: str | None = None) -> None:
         return
 
     for entry in targets:
-        print()
-        print(color(f"  resuming {entry.get('title') or entry['url']}", CYAN))
-        try:
-            info = fetch_info_auto(entry["url"], cfg)
-        except YtdlpError as exc:
-            print(color(f"  skipped: {exc}", RED))
-            continue
-
-        formats = {str(f.get("format_id")): f for f in info.get("formats") or []}
-        streams = []
-        missing = False
-        for plan in entry.get("streams") or []:
-            fmt = formats.get(str(plan.get("format_id")))
-            if not fmt:
-                missing = True
-                continue
-            streams.append(Stream(fmt, plan.get("kind") or "video"))
-        if missing or not streams:
-            print(
-                color(
-                    "  this version of the stream is no longer offered by the site - "
-                    "start it again with: grab <url>",
-                    YELLOW,
-                )
-            )
-            state.update_entry(entry["id"], status="error")
-            continue
-
-        choice = Choice(
-            label=entry.get("title") or "resume",
-            streams=streams,
-            kind=entry.get("kind") or "av",
-        )
-        try:
-            run_choice(
-                entry["url"],
-                info,
-                choice,
-                cfg,
-                entry=entry,
-                platform=entry.get("platform") or "Unknown",
-            )
-        except Exception:
-            continue
+        resume_entry(entry, cfg)
 
 
 # --------------------------------------------------------------------------
