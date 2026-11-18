@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""ograb - resumable Ollama model downloader.
+
+Same engine as grab: every blob is split into chunks, progress is saved next to
+the file, and an interrupted download continues from the missing bytes only.
+
+Usage:
+    ograb                    pick a model, download it
+    ograb <model>[:tag]      download a specific model
+    ograb list               installed + partial models
+    ograb resume             continue partial downloads
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from grabcore import __version__, ui
+from grabcore.engine import DownloadError, SegmentedDownloader
+from grabcore.ui import BOLD, CYAN, DIM, GREEN, GREY, RED, YELLOW, color
+from grabcore.util import (
+    ensure_dest,
+    human_size,
+    load_config,
+    setup_console,
+)
+
+APP = "ograb"
+REGISTRIES = ["https://registry.ollama.ai", "https://ollama.com"]
+ACCEPT = "application/vnd.docker.distribution.manifest.v2+json"
+WORK_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "grab" / "ollama"
+
+# curated shortlist shown in the menu
+CURATED = [
+    ("llama3.2:3b", "~2.0 GB", "balanced, fast, works on 8 GB RAM"),
+    ("llama3.2:1b", "~1.3 GB", "very light, quick answers"),
+    ("deepseek-r1:1.5b", "~1.1 GB", "reasoning, small"),
+]
+
+MORE = [
+    ("qwen2.5:7b", "~4.7 GB", "strong general model"),
+    ("qwen2.5:3b", "~1.9 GB", "good multilingual"),
+    ("gemma2:2b", "~1.6 GB", "google, small"),
+    ("phi3:mini", "~2.2 GB", "microsoft, 3.8B"),
+    ("mistral:7b", "~4.1 GB", "classic 7B"),
+    ("llava:7b", "~4.7 GB", "vision, can read images"),
+    ("nomic-embed-text", "~274 MB", "embeddings only"),
+]
+
+
+# --------------------------------------------------------------------------
+# registry helpers
+# --------------------------------------------------------------------------
+def http_get(url: str, headers: dict | None = None, timeout: int = 30) -> bytes:
+    import urllib.request
+
+    req = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def split_model(ref: str) -> tuple[str, str]:
+    """llama3.2:3b -> (library/llama3.2, 3b)"""
+    ref = ref.strip()
+    if ":" in ref:
+        name, tag = ref.rsplit(":", 1)
+    else:
+        name, tag = ref, "latest"
+    if "/" not in name:
+        name = "library/" + name
+    return name, tag
+
+
+def fetch_manifest(name: str, tag: str) -> tuple[str, dict]:
+    last = None
+    for host in REGISTRIES:
+        try:
+            raw = http_get(
+                f"{host}/v2/{name}/manifests/{tag}",
+                {"Accept": ACCEPT, "User-Agent": "ograb/1.0"},
+            )
+            return host, json.loads(raw)
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+    raise DownloadError(f"model '{name}:{tag}' not found on the registry ({last})")
+
+
+def blob_rel(digest: str) -> str:
+    return "sha256-" + digest.split(":", 1)[-1]
+
+
+def sha256_file(path: Path, block: int = 4 * 1024 * 1024) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fp:
+        while True:
+            data = fp.read(block)
+            if not data:
+                break
+            h.update(data)
+    return h.hexdigest()
+
+
+def ollama_models_dir() -> Path:
+    return Path.home() / ".ollama" / "models"
+
+
+def installed_models() -> list[str]:
+    out = []
+    for base in ("manifests-v2/ollama.com/library", "manifests/registry.ollama.ai/library"):
+        root = ollama_models_dir() / base
+        if not root.exists():
+            continue
+        for model_dir in root.iterdir():
+            if not model_dir.is_dir():
+                continue
+            for tag_file in model_dir.iterdir():
+                if tag_file.is_file():
+                    out.append(f"{model_dir.name}:{tag_file.name}")
+    return sorted(set(out))
+
+
+def manifest_size(name: str, tag: str) -> int:
+    """Total bytes of every blob listed in an installed model's manifest."""
+    models = ollama_models_dir()
+    for target in (
+        models / "manifests-v2" / "ollama.com" / name / tag,
+        models / "manifests" / "registry.ollama.ai" / name / tag,
+    ):
+        if not target.exists():
+            continue
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        total = int((data.get("config") or {}).get("size") or 0)
+        total += sum(int(b.get("size") or 0) for b in data.get("layers") or [])
+        if total:
+            return total
+    return 0
+
+
+def work_file(name: str, tag: str) -> Path:
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    return WORK_DIR / f"{name.replace('/', '_')}__{tag}.json"
+
+
+def load_work(name: str, tag: str) -> dict | None:
+    try:
+        return json.loads(work_file(name, tag).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def save_work(name: str, tag: str, data: dict) -> None:
+    wf = work_file(name, tag)
+    tmp = wf.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp.replace(wf)
+
+
+# --------------------------------------------------------------------------
+# install
+# --------------------------------------------------------------------------
+def install(name: str, tag: str, cfg: dict, record: dict | None = None) -> None:
+    host, manifest = fetch_manifest(name, tag)
+    blobs = []
+    if manifest.get("config"):
+        blobs.append(manifest["config"])
+    blobs.extend(manifest.get("layers") or [])
+
+    total = sum(int(b.get("size") or 0) for b in blobs)
+    print()
+    print(color(f"  {name.replace('library/', '')}:{tag}", BOLD))
+    print(color(f"  {len(blobs)} blobs, {human_size(total)} total", DIM))
+    print(color(f"  registry: {host}", DIM))
+    print()
+
+    record = record or {
+        "name": name,
+        "tag": tag,
+        "host": host,
+        "status": "downloading",
+        "blobs": [{"digest": b["digest"], "size": b["size"]} for b in blobs],
+    }
+    record["status"] = "downloading"
+    save_work(name, tag, record)
+
+    blobs_dir = ollama_models_dir() / "blobs"
+    blobs_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        for idx, blob in enumerate(blobs, start=1):
+            digest = blob["digest"]
+            size = int(blob["size"])
+            dest = blobs_dir / blob_rel(digest)
+            label = f"[{idx}/{len(blobs)}] {digest[7:19]}"
+
+            state_file = Path(str(dest) + ".grabjson")
+            complete = (
+                dest.exists()
+                and dest.stat().st_size == size
+                and not state_file.exists()
+            )
+
+            if complete:
+                if blob.get("mediaType", "").endswith("image.model"):
+                    actual = sha256_file(dest)
+                    if actual != digest.split(":", 1)[-1]:
+                        print(color(f"  {label}: checksum mismatch, re-downloading", YELLOW))
+                        dest.unlink(missing_ok=True)
+                    else:
+                        print(color(f"  {label}: already on disk", DIM))
+                        continue
+                else:
+                    print(color(f"  {label}: already on disk", DIM))
+                    continue
+            elif state_file.exists():
+                print(color(f"  {label}: resuming partial download", DIM))
+
+            url = f"{host}/v2/{name}/blobs/{digest}"
+            dl = SegmentedDownloader(
+                url=url,
+                path=dest,
+                total=size,
+                connections=cfg["connections"],
+                retries=cfg["retries"],
+                label=label,
+            )
+            dl.run()
+
+            if dest.stat().st_size != size:
+                raise DownloadError(f"blob {digest[:19]} size mismatch")
+            actual = sha256_file(dest)
+            if actual != digest.split(":", 1)[-1]:
+                dest.unlink(missing_ok=True)
+                raise DownloadError(
+                    f"blob {digest[:19]} checksum failed - run ograb resume to retry"
+                )
+            print(color(f"  {label}: ok  {human_size(size)}", GREEN))
+
+        write_manifests(name, tag, manifest)
+        record["status"] = "done"
+        save_work(name, tag, record)
+        print()
+        print(color(f"  installed  {name.replace('library/', '')}:{tag}", GREEN + BOLD))
+        print(color(f"  try:  ollama run {name.replace('library/', '')}:{tag}", DIM))
+        print()
+
+    except KeyboardInterrupt:
+        record["status"] = "incomplete"
+        save_work(name, tag, record)
+        print(color("\n  stopped - progress saved", YELLOW))
+        print(color(f"  continue with:  ograb resume", DIM))
+        raise SystemExit(130)
+    except Exception as exc:
+        record["status"] = "error"
+        record["error"] = str(exc)
+        save_work(name, tag, record)
+        print(color(f"\n  failed: {exc}", RED))
+        print(color("  continue with:  ograb resume", DIM))
+        raise
+
+
+def write_manifests(name: str, tag: str, manifest: dict) -> None:
+    raw = json.dumps(manifest).encode("utf-8")
+    models = ollama_models_dir()
+    targets = [
+        models / "manifests" / "registry.ollama.ai" / name / tag,
+        models / "manifests-v2" / "ollama.com" / name / tag,
+    ]
+    for target in targets:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+
+
+# --------------------------------------------------------------------------
+# commands
+# --------------------------------------------------------------------------
+def check_ollama() -> bool:
+    if shutil.which("ollama"):
+        return True
+    print(color("  warning: 'ollama' not found on PATH", YELLOW))
+    print(color("  the model will still be stored in ~/.ollama/models", DIM))
+    return False
+
+
+def model_label(ref: str, size: str, note: str) -> str:
+    return f"{ref:<22} {size:<10} {note}"
+
+
+def menu() -> None:
+    cfg = load_config()
+    check_ollama()
+    options = [model_label(*m) for m in CURATED]
+    options.append("More models...")
+    options.append("Type a model name...")
+    idx = ui.select("Which model do you want?", options)
+
+    if idx < len(CURATED):
+        ref = CURATED[idx][0]
+    elif idx == len(CURATED):
+        more = [model_label(*m) for m in MORE]
+        j = ui.select("More models", more)
+        ref = MORE[j][0]
+    else:
+        try:
+            ref = input(color("  model name (e.g. qwen2.5:7b): ", CYAN)).strip()
+        except EOFError:
+            return
+        if not ref:
+            return
+
+    name, tag = split_model(ref)
+    known = installed_models()
+    if f"{name.split('/', 1)[-1]}:{tag}" in known:
+        print(color(f"  {ref} is already installed", YELLOW))
+        return
+    install(name, tag, cfg)
+
+
+def cmd_list() -> None:
+    models = installed_models()
+    partial = []
+    if WORK_DIR.exists():
+        for wf in WORK_DIR.glob("*.json"):
+            try:
+                data = json.loads(wf.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if data.get("status") != "done":
+                partial.append(data)
+
+    print()
+    print(color(f"  {'INSTALLED':<32}SIZE", BOLD))
+    print(color("  " + "-" * 60, GREY))
+    if not models:
+        print(color("  (none)", DIM))
+    for m in models:
+        size = ""
+        name, tag = split_model(m)
+        wf = load_work(name, tag)
+        if wf:
+            total = sum(int(b.get("size") or 0) for b in wf.get("blobs") or [])
+            size = human_size(total)
+        else:
+            total = manifest_size(name, tag)
+            if total:
+                size = human_size(total)
+        print(f"  {m:<32}{size}")
+
+    if partial:
+        print()
+        print(color("  PARTIAL (resume with: ograb resume)", BOLD))
+        for p in partial:
+            done = 0
+            total = 0
+            blobs_dir = ollama_models_dir() / "blobs"
+            for b in p.get("blobs") or []:
+                total += int(b.get("size") or 0)
+                st = Path(str(blobs_dir / blob_rel(b["digest"])) + ".grabjson")
+                if st.exists():
+                    try:
+                        s = json.loads(st.read_text(encoding="utf-8"))
+                        done += sum(int(c.get("done") or 0) for c in s.get("chunks") or [])
+                    except Exception:
+                        pass
+            pct = (done / total * 100) if total else 0
+            print(
+                f"  {p['name'].replace('library/', '') + ':' + p['tag']:<32}"
+                f"{pct:.0f}%  {human_size(done)} / {human_size(total)}"
+            )
+    print()
+
+
+def cmd_resume() -> None:
+    cfg = load_config()
+    if not WORK_DIR.exists():
+        print(color("  nothing to resume", DIM))
+        return
+    todo = []
+    for wf in WORK_DIR.glob("*.json"):
+        try:
+            data = json.loads(wf.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if data.get("status") != "done":
+            todo.append(data)
+    if not todo:
+        print(color("  nothing to resume", DIM))
+        return
+    for rec in todo:
+        install(rec["name"], rec["tag"], cfg, record=rec)
+
+
+def usage() -> None:
+    print(
+        f"""
+  {APP} {__version__} - resumable Ollama model downloader
+
+  usage:
+    ograb                    pick a model from the list
+    ograb <model>[:tag]      e.g. ograb qwen2.5:7b
+    ograb list               installed + partial models
+    ograb resume             continue partial downloads
+
+  notes:
+    Blobs go straight into ~/.ollama/models/blobs, so once a model finishes
+    it shows up in 'ollama list' immediately. Interrupted downloads resume
+    from the exact byte they stopped at.
+"""
+    )
+
+
+def main(argv: list[str]) -> None:
+    setup_console()
+    if not argv:
+        menu()
+        return
+    cmd = argv[0].lower()
+    if cmd in ("-h", "--help", "help"):
+        usage()
+        return
+    if cmd in ("-v", "--version"):
+        print(f"{APP} {__version__}")
+        return
+    if cmd == "list":
+        cmd_list()
+        return
+    if cmd == "resume":
+        cmd_resume()
+        return
+
+    cfg = load_config()
+    name, tag = split_model(argv[0])
+    install(name, tag, cfg)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except KeyboardInterrupt:
+        print(color("\n  cancelled", YELLOW))
+        sys.exit(130)
+    except DownloadError as exc:
+        print(color(f"\n  error: {exc}\n", RED))
+        sys.exit(1)

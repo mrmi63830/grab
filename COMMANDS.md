@@ -177,3 +177,91 @@ that removes the saved progress.
 - A failed or short chunk is retried from its own offset — never the whole
   file, never from the start of the chunk.
 - File size is verified at the end, then ffmpeg merges video and audio.
+
+---
+
+# ograb — Ollama model downloader
+
+`ograb` uses the same engine as `grab`, but for Ollama models instead of videos.
+
+- Checks that Ollama is installed.
+- Shows the top 3 recommended models (plus a longer list).
+- Downloads every blob with 16 parallel range requests.
+- Verifies every blob with SHA-256 against the registry digest.
+- Installs the model directly into `~/.ollama/models`, so it appears in
+  `ollama list` right away.
+- If a download stops halfway, `ograb resume` continues from the exact byte
+  it stopped at — nothing restarts from zero.
+
+## 1. Download a model
+
+| Command | Description |
+| --- | --- |
+| `ograb` | Arrow-key menu: top 3 models, more models, or type a name |
+| `ograb <model>` | Download a specific model (default tag `latest`) |
+| `ograb <model>:<tag>` | Download a specific tag |
+
+```powershell
+ograb
+ograb llama3.2:3b
+ograb qwen2.5:7b
+ograb deepseek-r1:1.5b
+ograb nomic-embed-text
+```
+
+Recommended shortlist:
+
+| Model | Size | Good for |
+| --- | --- | --- |
+| `llama3.2:3b` | ~2.0 GB | balanced, runs on 8 GB RAM |
+| `llama3.2:1b` | ~1.3 GB | very light, quick answers |
+| `deepseek-r1:1.5b` | ~1.1 GB | small reasoning model |
+
+## 2. Manage
+
+| Command | Description |
+| --- | --- |
+| `ograb list` | Installed models + partial downloads with progress % |
+| `ograb resume` | Continue every partial download |
+| `ograb --help` | Usage |
+| `ograb --version` | Version |
+
+```powershell
+ograb list
+ograb resume
+```
+
+## 3. Run the model
+
+```powershell
+ollama run llama3.2:3b
+```
+
+## 4. Files and folders
+
+| Item | Path |
+| --- | --- |
+| Model blobs | `%USERPROFILE%\.ollama\models\blobs\` |
+| Model manifests | `%USERPROFILE%\.ollama\models\manifests\` and `manifests-v2\` |
+| Download records | `%LOCALAPPDATA%\grab\ollama\` |
+| Chunk progress | `<blob>.grabjson` next to the blob |
+| Global command shim | `%LOCALAPPDATA%\grab\bin\ograb.cmd` |
+
+Do not delete a `.grabjson` file of a partial download — that removes the
+saved progress.
+
+## 5. Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| `ograb` command not found | Open a new terminal, or run `install.ps1` again |
+| `'ollama' not found on PATH` | Install Ollama, or keep going — the model still gets stored |
+| Model missing from `ollama list` | Run `ollama list` again; the manifest is written at the end |
+| Download stopped halfway | `ograb resume` |
+| Checksum failed | `ograb resume` re-downloads only that blob |
+| `model not found on the registry` | Check the name/tag (e.g. `qwen2.5:7b`) |
+
+## 6. Requirements
+
+`python` + Ollama (optional, only for running the model). No extra Python
+packages — everything is standard library.

@@ -3,6 +3,8 @@
 Resumable, segmented video downloader for YouTube, Instagram, X, Threads,
 Facebook, TikTok and any other site `yt-dlp` supports.
 
+It also ships **`ograb`**, the same resumable engine for Ollama models.
+
 **All commands and usage: see [COMMANDS.md](COMMANDS.md).**
 
 ## Install
@@ -28,6 +30,20 @@ grab config                       # show settings
 grab config set connections 24    # more parallel connections
 grab config set cookies_from_browser chrome
 ```
+
+## ograb — Ollama models
+
+```powershell
+ograb                    # top 3 models, more models, or type a name
+ograb llama3.2:3b        # download a specific model
+ograb list               # installed + partial models
+ograb resume             # continue partial downloads
+```
+
+`ograb` checks that Ollama is installed, downloads every blob in parallel
+chunks straight into `~/.ollama/models`, verifies each blob with SHA-256, and
+writes the manifest so the model shows up in `ollama list`. A download that
+stops halfway continues from the exact byte it stopped at.
 
 ## Behaviour
 
@@ -57,9 +73,12 @@ Subtitles (`en`, `ur`, `hi`) are saved as `.srt` when available.
 * Videos: `C:\Users\meji1\Documents\Download vids`
 * In-progress parts: `...\Download vids\.grab-tmp\<id>\`
 * State / history: `%LOCALAPPDATA%\grab\`
+* Ollama blobs: `%USERPROFILE%\.ollama\models\blobs\`
+* Ollama download records: `%LOCALAPPDATA%\grab\ollama\`
 
 Do not delete `.grab-tmp` while a download is unfinished — that removes the
-progress information.
+progress information. The same applies to a `<blob>.grabjson` file of a
+partial model download.
 
 ## Notes
 
