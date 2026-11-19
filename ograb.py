@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,7 +27,7 @@ if str(HERE) not in sys.path:
 
 from grabcore import __version__, ui
 from grabcore.engine import DownloadError, SegmentedDownloader
-from grabcore.ui import BOLD, CYAN, DIM, GREEN, GREY, RED, YELLOW, color
+from grabcore.ui import BOLD, CYAN, DIM, GREEN, GREY, Progress, RED, YELLOW, color
 from grabcore.util import (
     ensure_dest,
     human_size,
@@ -178,10 +179,38 @@ def install(name: str, tag: str, cfg: dict, record: dict | None = None) -> None:
     blobs.extend(manifest.get("layers") or [])
 
     total = sum(int(b.get("size") or 0) for b in blobs)
+    short = name.replace("library/", "")
+    blobs_dir = ollama_models_dir() / "blobs"
+    blobs_dir.mkdir(parents=True, exist_ok=True)
+
+    # how much of this model is already on disk (complete blobs + partial ones)
+    already = 0
+    for blob in blobs:
+        dest = blobs_dir / blob_rel(blob["digest"])
+        size = int(blob["size"])
+        if not dest.exists():
+            continue
+        state_file = Path(str(dest) + ".grabjson")
+        if state_file.exists():
+            try:
+                st = json.loads(state_file.read_text(encoding="utf-8"))
+                already += sum(int(c.get("done") or 0) for c in st.get("chunks") or [])
+            except Exception:
+                pass
+        elif dest.stat().st_size == size:
+            already += size
+
     print()
-    print(color(f"  {name.replace('library/', '')}:{tag}", BOLD))
-    print(color(f"  {len(blobs)} blobs, {human_size(total)} total", DIM))
-    print(color(f"  registry: {host}", DIM))
+    print(color(f"  {short}:{tag}", BOLD))
+    print(color(f"  {len(blobs)} blobs, {human_size(total)} total  |  {host}", DIM))
+    if already:
+        print(
+            color(
+                f"  resuming: {already / max(1, total) * 100:.1f}% already on disk"
+                f" ({human_size(already)})",
+                DIM,
+            )
+        )
     print()
 
     record = record or {
@@ -194,15 +223,17 @@ def install(name: str, tag: str, cfg: dict, record: dict | None = None) -> None:
     record["status"] = "downloading"
     save_work(name, tag, record)
 
-    blobs_dir = ollama_models_dir() / "blobs"
-    blobs_dir.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+    prog = Progress(total, label=f"downloading 1/{len(blobs)}")
+    prog.done = already
+    prog.start()
 
     try:
         for idx, blob in enumerate(blobs, start=1):
             digest = blob["digest"]
             size = int(blob["size"])
             dest = blobs_dir / blob_rel(digest)
-            label = f"[{idx}/{len(blobs)}] {digest[7:19]}"
+            prog.set_label(f"downloading {idx}/{len(blobs)}")
 
             state_file = Path(str(dest) + ".grabjson")
             complete = (
@@ -214,17 +245,12 @@ def install(name: str, tag: str, cfg: dict, record: dict | None = None) -> None:
             if complete:
                 if blob.get("mediaType", "").endswith("image.model"):
                     actual = sha256_file(dest)
-                    if actual != digest.split(":", 1)[-1]:
-                        print(color(f"  {label}: checksum mismatch, re-downloading", YELLOW))
-                        dest.unlink(missing_ok=True)
-                    else:
-                        print(color(f"  {label}: already on disk", DIM))
+                    if actual == digest.split(":", 1)[-1]:
                         continue
+                    dest.unlink(missing_ok=True)
+                    prog.add(-size)  # counted as already-on-disk above
                 else:
-                    print(color(f"  {label}: already on disk", DIM))
                     continue
-            elif state_file.exists():
-                print(color(f"  {label}: resuming partial download", DIM))
 
             url = f"{host}/v2/{name}/blobs/{digest}"
             dl = SegmentedDownloader(
@@ -233,7 +259,7 @@ def install(name: str, tag: str, cfg: dict, record: dict | None = None) -> None:
                 total=size,
                 connections=cfg["connections"],
                 retries=cfg["retries"],
-                label=label,
+                progress=prog,
             )
             dl.run()
 
@@ -245,27 +271,34 @@ def install(name: str, tag: str, cfg: dict, record: dict | None = None) -> None:
                 raise DownloadError(
                     f"blob {digest[:19]} checksum failed - run ograb resume to retry"
                 )
-            print(color(f"  {label}: ok  {human_size(size)}", GREEN))
+
+        prog.stop()
 
         write_manifests(name, tag, manifest)
         record["status"] = "done"
         save_work(name, tag, record)
-        print()
-        print(color(f"  installed  {name.replace('library/', '')}:{tag}", GREEN + BOLD))
-        print(color(f"  try:  ollama run {name.replace('library/', '')}:{tag}", DIM))
+        elapsed = int(time.time() - started)
+        took = f"{elapsed // 60}m {elapsed % 60}s" if elapsed >= 60 else f"{elapsed}s"
+        print(
+            color(f"  installed  {short}:{tag}", GREEN + BOLD)
+            + color(f"   {human_size(total)}   {len(blobs)} blobs verified in {took}", DIM)
+        )
+        print(color(f"  try:  ollama run {short}:{tag}", DIM))
         print()
 
     except KeyboardInterrupt:
+        prog.stop()
         record["status"] = "incomplete"
         save_work(name, tag, record)
-        print(color("\n  stopped - progress saved", YELLOW))
-        print(color(f"  continue with:  ograb resume", DIM))
+        print(color("  stopped - progress saved", YELLOW))
+        print(color("  continue with:  ograb resume", DIM))
         raise SystemExit(130)
     except Exception as exc:
+        prog.stop()
         record["status"] = "error"
         record["error"] = str(exc)
         save_work(name, tag, record)
-        print(color(f"\n  failed: {exc}", RED))
+        print(color(f"  failed: {exc}", RED))
         print(color("  continue with:  ograb resume", DIM))
         raise
 

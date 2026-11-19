@@ -189,7 +189,13 @@ def select(
 
 # ---------------------------------------------------------------- progress
 class Progress:
-    """Overall progress across several parallel chunk workers."""
+    """Overall progress across several parallel chunk workers.
+
+    Everything is drawn on one line, refreshed continuously. The refresh rate
+    adapts to whatever the terminal can keep up with (never slower than 10 ms).
+    """
+
+    MIN_INTERVAL = 0.01
 
     def __init__(self, total: int | None, label: str = "") -> None:
         self.total = total
@@ -197,6 +203,7 @@ class Progress:
         self.done = 0
         self.lock = threading.Lock()
         self._stop = False
+        self._started = False
         self._thread: threading.Thread | None = None
         self._samples: list[tuple[float, int]] = []
         self.start_time = time.time()
@@ -205,17 +212,21 @@ class Progress:
         with self.lock:
             self.done += n
 
+    def set_label(self, label: str) -> None:
+        self.label = label
+
     def start(self) -> None:
-        if not sys.stdout.isatty():
+        if self._started or not sys.stdout.isatty():
             return
-        self._samples = [(time.time(), 0)]
+        self._started = True
+        self._samples = [(time.time(), self.done)]
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
     def _speed(self) -> float:
         now = time.time()
         self._samples.append((now, self.done))
-        while len(self._samples) > 2 and now - self._samples[0][0] > 5:
+        while len(self._samples) > 2 and now - self._samples[0][0] > 3:
             self._samples.pop(0)
         if len(self._samples) < 2:
             return 0.0
@@ -226,36 +237,41 @@ class Progress:
 
     def _loop(self) -> None:
         while not self._stop:
+            t0 = time.perf_counter()
             self._draw()
-            time.sleep(0.25)
+            spent = time.perf_counter() - t0
+            # go as fast as the terminal can actually keep up with
+            time.sleep(max(self.MIN_INTERVAL, spent))
 
     def _draw(self) -> None:
         with self.lock:
             done = self.done
         speed = self._speed()
-        width = min(34, max(16, term_width() - 60))
+        width = min(28, max(12, term_width() - 72))
+        parts = []
+        if self.label:
+            parts.append(f"{DIM}{self.label}{RESET}")
         if self.total:
             frac = min(1.0, done / self.total)
             filled = int(frac * width)
             bar = "#" * filled + "." * (width - filled)
-            pct = frac * 100
             eta = (self.total - done) / speed if speed > 1 else None
-            line = (
-                f"  [{bar}] {pct:5.1f}%  "
+            parts.append(
+                f"[{bar}] {frac * 100:5.1f}%  "
                 f"{human_size(done)}/{human_size(self.total)}  "
                 f"{human_size(speed)}/s  ETA {human_time(eta)}"
             )
         else:
-            line = f"  {human_size(done)}  {human_size(speed)}/s"
-        if self.label:
-            line = f"  {DIM}{self.label}{RESET}\n" + line
-        sys.stdout.write("\r\x1b[2K" + trunc(line))
+            parts.append(f"{human_size(done)}  {human_size(speed)}/s")
+        sys.stdout.write("\r\x1b[2K" + trunc("  " + "  ".join(parts)))
         sys.stdout.flush()
 
     def stop(self) -> None:
         self._stop = True
         if self._thread:
             self._thread.join(timeout=1)
-        if sys.stdout.isatty():
+        if self._started:
             sys.stdout.write("\n")
             sys.stdout.flush()
+            self._started = False
+

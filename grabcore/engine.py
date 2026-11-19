@@ -96,6 +96,7 @@ class SegmentedDownloader:
         retries: int = 6,
         timeout: int = 30,
         label: str = "",
+        progress: "Progress | None" = None,
     ) -> None:
         self.url = url
         self.path = Path(path)
@@ -105,11 +106,12 @@ class SegmentedDownloader:
         self.retries = max(1, retries)
         self.timeout = timeout
         self.label = label
+        self.progress = progress
+        self._own_progress = progress is None
 
         self.chunks: list[dict] = []
         self.lock = threading.Lock()
         self.fp = None
-        self.progress: Progress | None = None
         self._abort = threading.Event()
 
     # ------------------------------------------------------------------ prep
@@ -121,7 +123,7 @@ class SegmentedDownloader:
             self.total = saved.get("total") or self.total
             self.chunks = saved.get("chunks") or []
             done = sum(c["done"] for c in self.chunks)
-            if done:
+            if done and self._own_progress:
                 print(
                     color(
                         f"  resuming: {done / max(1, self.total) * 100:.1f}% already on disk",
@@ -226,12 +228,14 @@ class SegmentedDownloader:
 
         # ---- fallback: unknown size or no range support -> plain download
         if not self.chunks or not self.total:
-            self.progress = Progress(None, self.label)
-            self.progress.start()
+            if self._own_progress:
+                self.progress = Progress(None, self.label)
+                self.progress.start()
             try:
                 self._single_stream()
             finally:
-                self.progress.stop()
+                if self._own_progress:
+                    self.progress.stop()
             return self.path
 
         existing = self.path if self.path.exists() else None
@@ -252,9 +256,10 @@ class SegmentedDownloader:
         already = self.total - sum(
             c["end"] - c["start"] - c["done"] for c in self.chunks
         )
-        self.progress = Progress(self.total, self.label)
-        self.progress.done = already
-        self.progress.start()
+        if self._own_progress:
+            self.progress = Progress(self.total, self.label)
+            self.progress.done = already
+            self.progress.start()
 
         try:
             if pending:
@@ -266,18 +271,21 @@ class SegmentedDownloader:
             self.path.unlink(missing_ok=True)
             state_store.drop_state(self.path)
             print(color("  server does not support ranges - using single stream", YELLOW))
-            self.progress.stop()
-            self.progress = Progress(self.total, self.label)
-            self.progress.start()
+            if self._own_progress:
+                self.progress.stop()
+                self.progress = Progress(self.total, self.label)
+                self.progress.start()
             try:
                 self._single_stream()
             finally:
-                self.progress.stop()
+                if self._own_progress:
+                    self.progress.stop()
             return self.path
         except KeyboardInterrupt:
             self._abort.set()
             self._save()
-            self.progress.stop()
+            if self._own_progress:
+                self.progress.stop()
             raise
         finally:
             if self.fp:
@@ -287,7 +295,8 @@ class SegmentedDownloader:
                     pass
                 self.fp = None
 
-        self.progress.stop()
+        if self._own_progress:
+            self.progress.stop()
 
         size = self.path.stat().st_size if self.path.exists() else 0
         if size != self.total:
