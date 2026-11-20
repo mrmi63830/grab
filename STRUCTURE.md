@@ -1,0 +1,197 @@
+# Project structure
+
+`grab` is two command-line tools built on one shared library:
+
+- **`grab`** — video and audio downloads from any site `yt-dlp` supports.
+- **`ograb`** — Ollama model downloads.
+
+Both use the same segmented download engine, the same state format and the
+same progress display.
+
+## Tree
+
+```
+grab/
+├─ grab.py              video downloader CLI
+├─ ograb.py             Ollama model downloader CLI
+├─ grabcore/            shared library used by both CLIs
+│  ├─ __init__.py       version string
+│  ├─ engine.py         segmented downloader + resume engine
+│  ├─ sources.py        platform detection, yt-dlp, quality choices
+│  ├─ state.py          download history + per-chunk state helpers
+│  ├─ ui.py             colors, arrow-key menus, single-line progress
+│  └─ util.py           config, default paths, size formatting, console setup
+├─ install.ps1          creates the global grab / ograb commands
+├─ README.md            overview, install, quick start
+├─ STRUCTURE.md         this file
+└─ COMMANDS.md          complete command reference
+```
+
+## Entry points
+
+### `grab.py`
+
+The video CLI. It owns everything the user sees:
+
+- parses `grab`, `grab <url>`, `grab list`, `grab resume`, `grab config`;
+- shows the platform menu and asks for a link;
+- fetches metadata through `grabcore.sources`;
+- builds the YouTube quality menu (720p / 480p / 360p / audio / subtitles) or
+  picks the best video + audio for every other site;
+- checks `history.json` for the same link and offers resume / download again /
+  show in Explorer;
+- downloads each stream through `grabcore.engine`;
+- names the output file, merges video + audio with ffmpeg, saves subtitles;
+- writes the final status and path to history.
+
+### `ograb.py`
+
+The Ollama CLI. It talks to the Ollama registry instead of yt-dlp:
+
+- parses `ograb`, `ograb <model>[:tag]`, `ograb list`, `ograb resume`;
+- fetches the manifest from `registry.ollama.ai`, falling back to
+  `ollama.com`;
+- downloads every blob (config + layers) with the shared engine;
+- verifies each blob against its SHA-256 digest;
+- writes the manifest to both layouts Ollama uses
+  (`manifests/registry.ollama.ai/...` and `manifests-v2/ollama.com/...`);
+- records progress in `%LOCALAPPDATA%\grab\ollama\`.
+
+## Shared library
+
+| Module | Responsibility | Change it when... |
+| --- | --- | --- |
+| `grabcore/engine.py` | Splits a stream into chunks, runs worker threads, persists offsets, retries failures, falls back to single stream, verifies the final size | transfer, retry or resume logic changes |
+| `grabcore/sources.py` | Maps hosts to platform names, reads `yt-dlp -J` metadata, builds quality choices, lists subtitles, runs yt-dlp for streaming manifests | a new site or quality rule is needed |
+| `grabcore/state.py` | Loads/saves `history.json` (last 300 entries) and `<file>.grabjson` chunk maps | the state format changes |
+| `grabcore/ui.py` | ANSI colors, the `msvcrt` arrow-key selector, the single-line progress bar | output or menus look different |
+| `grabcore/util.py` | Config defaults, `%LOCALAPPDATA%\grab` paths, `human_size`, filename sanitising, Windows ANSI setup | defaults or platform paths change |
+
+## How the engine works
+
+1. `probe()` sends `Range: bytes=0-0` to learn the total size and whether the
+   server supports byte ranges.
+2. `_plan_chunks()` aims for about 64 chunks, each 1–8 MB:
+   `{"i": 0, "start": 0, "end": 1048576, "done": 0}`.
+3. Worker threads request `Range: bytes=<start+done>-<end-1>` and write each
+   block at its own offset. Each chunk tracks its own `done` counter.
+4. All chunks share one file handle; writes are guarded by a lock.
+5. State is written to `<file>.grabjson` every two seconds.
+6. A failed or short chunk retries with backoff (2, 4, 8 … up to 16 seconds),
+   always from its own offset. After `retries` failures the download stops and
+   the entry is marked `error`.
+7. If the server ignores ranges, the engine switches to a plain single stream
+   and still verifies the final size.
+8. On success the `.grabjson` file is deleted and the size is checked against
+   the expected total.
+
+## State files
+
+### `%LOCALAPPDATA%\grab\history.json`
+
+A list of download records, newest last, capped at 300 entries. One record:
+
+```json
+{
+  "id": "a1b2c3d4",
+  "url": "https://youtu.be/XXXX",
+  "title": "Video title",
+  "platform": "YouTube",
+  "status": "done",
+  "path": "C:\\Users\\meji1\\Documents\\Download vids\\Video title.mp4",
+  "size": 123456789,
+  "streams": [
+    {"kind": "video", "format_id": "137", "file": "..."},
+    {"kind": "audio", "format_id": "140", "file": "..."}
+  ],
+  "created": 1763000000.0,
+  "updated": 1763000123.0
+}
+```
+
+`status` is `downloading`, `incomplete`, `error` or `done`.
+
+### `<file>.grabjson`
+
+Saved next to a partially downloaded file:
+
+```json
+{
+  "version": 1,
+  "total": 73400320,
+  "url": "https://...",
+  "chunks": [
+    {"i": 0, "start": 0, "end": 1048576, "done": 1048576},
+    {"i": 1, "start": 1048576, "end": 2097152, "done": 512000}
+  ]
+}
+```
+
+A file is complete only when this state file is gone. That is why deleting a
+`.grabjson` file makes the download start over, and why a preallocated file
+with the right size is not treated as finished.
+
+### `%LOCALAPPDATA%\grab\ollama\library_<model>__<tag>.json`
+
+The `ograb` work record: status, registry host, blob list (digest + size) and
+the last error. `ograb list` uses it to show partial models.
+
+## Runtime data
+
+| What | Where | Safe to delete? |
+| --- | --- | --- |
+| Downloaded videos | `C:\Users\<you>\Documents\Download vids` | yes |
+| In-progress video parts | `<dest>\.grab-tmp\<id>\` | no — loses resume data |
+| Config + history | `%LOCALAPPDATA%\grab\` | yes — resets settings/history |
+| Chunk progress | `<file>.grabjson` | no — loses resume data |
+| Ollama blobs | `%USERPROFILE%\.ollama\models\blobs\` | no — breaks installed models |
+| Ollama manifests | `%USERPROFILE%\.ollama\models\manifests*\` | no — hides models from `ollama list` |
+| Ollama work records | `%LOCALAPPDATA%\grab\ollama\` | yes — only affects `ograb list` |
+
+## End-to-end flow
+
+### `grab <url>`
+
+1. Detect the platform from the host name.
+2. Ask `yt-dlp` for metadata (title, formats, sizes, subtitles, cookies).
+3. Build the quality list. YouTube shows the arrow-key menu; other sites take
+   the best video + audio automatically.
+4. Check history for the same URL.
+5. Create `.grab-tmp/<id>/` and download each stream with the engine.
+6. Merge video + audio into one MP4 with ffmpeg (or move a single stream).
+7. Save subtitles if `en`, `ur` or `hi` exist.
+8. Move the result to the destination folder and update history.
+
+### `ograb <model>`
+
+1. Fetch the manifest (registry.ollama.ai, then ollama.com).
+2. List every blob: config + model layers.
+3. Download each blob into `~/.ollama/models/blobs/` with the engine.
+4. Verify the SHA-256 digest.
+5. Write the manifest in both Ollama layouts.
+6. Mark the work record `done` — the model now appears in `ollama list`.
+
+## Where to change what
+
+| Goal | File |
+| --- | --- |
+| Support a new site's host name | `grabcore/sources.py` → `PLATFORMS` |
+| Change quality options or size labels | `grabcore/sources.py` → `build_youtube_choices` |
+| Change chunk size, retries or backoff | `grabcore/engine.py` |
+| Change default connections, retries or save folder | `grabcore/util.py` → `DEFAULT_CONFIG` |
+| Add a new `grab` subcommand | `grab.py` → `main()` |
+| Change colors, menus or the progress line | `grabcore/ui.py` |
+| Change Ollama registry hosts or manifest layout | `ograb.py` |
+
+## Design constraints
+
+- **Standard library only.** Both CLIs import nothing outside Python itself;
+  `yt-dlp` and `ffmpeg` are external programs, not Python packages.
+- **Windows-first.** Arrow-key menus use `msvcrt`; the installer writes
+  `.cmd` shims. The Python code itself runs elsewhere.
+- **Safe writes.** History and chunk state are written to a temporary file and
+  then replaced, so a crash cannot leave half-written JSON.
+- **No silent restarts.** A download only starts from zero when there is no
+  state file; otherwise it continues from the saved offsets.
+- **Two manifest layouts.** Ollama versions differ in where they look for
+  manifests, so `ograb` writes both.
