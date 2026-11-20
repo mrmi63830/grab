@@ -41,7 +41,10 @@ def ytdlp_bin() -> str:
         if found:
             return found
     raise YtdlpError(
-        "yt-dlp not found on PATH. Install it first:  winget install yt-dlp.yt-dlp"
+        "yt-dlp not found on PATH\n"
+        "  Windows: winget install yt-dlp.yt-dlp\n"
+        "  macOS:   brew install yt-dlp\n"
+        "  Linux:   python3 -m pip install -U yt-dlp"
     )
 
 

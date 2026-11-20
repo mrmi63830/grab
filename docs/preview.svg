@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="660" viewBox="0 0 920 660" role="img" aria-label="grab terminal preview">
+  <defs>
+    <style>
+      .mono { font-family: "Cascadia Mono", "Consolas", "SFMono-Regular", "DejaVu Sans Mono", monospace; font-size: 13.5px; }
+      .text { fill: #c9d1d9; }
+      .dim { fill: #8b949e; }
+      .green { fill: #3fb950; }
+      .cyan { fill: #79c0ff; }
+      .bold { font-weight: 600; }
+      .small { font-size: 12px; }
+    </style>
+  </defs>
+
+  <rect width="920" height="660" rx="12" fill="#0d1117"/>
+  <rect x="1" y="1" width="918" height="658" rx="12" fill="none" stroke="#30363d"/>
+
+  <!-- title bar -->
+  <circle cx="24" cy="24" r="6" fill="#ff5f56"/>
+  <circle cx="44" cy="24" r="6" fill="#ffbd2e"/>
+  <circle cx="64" cy="24" r="6" fill="#27c93f"/>
+&#160;&#160;<text x="460" y="29" text-anchor="middle" class="mono dim">grab&#160;—&#160;terminal&#160;preview</text>
+  <line x1="1" y1="48" x2="919" y2="48" stroke="#30363d"/>
+
+  <g class="mono" xml:space="preserve">
+&#160;&#160;&#160;&#160;<text x="30" y="92"><tspan class="green">PS&#160;C:\Users\you&gt;</tspan><tspan class="text">&#160;grab&#160;"https://youtu.be/dQw4w9WgXcQ"</tspan></text>
+
+&#160;&#160;&#160;&#160;<text x="30" y="120"><tspan class="text bold">&#160;&#160;Me&#160;at&#160;the&#160;zoo</tspan></text>
+&#160;&#160;&#160;&#160;<text x="30" y="144"><tspan class="dim">&#160;&#160;YouTube&#160;&#160;|&#160;&#160;MP4&#160;·&#160;1080p</tspan></text>
+&#160;&#160;&#160;&#160;<text x="30" y="168"><tspan class="dim">&#160;&#160;saving&#160;to&#160;C:\Users\you\Documents\Download&#160;vids</tspan></text>
+
+&#160;&#160;&#160;&#160;<text x="30" y="200"><tspan class="text bold">&#160;&#160;What&#160;do&#160;you&#160;want&#160;to&#160;download?</tspan></text>
+
+    <rect x="22" y="210" width="876" height="26" rx="4" fill="#1f6feb" fill-opacity="0.16"/>
+&#160;&#160;&#160;&#160;<text x="30" y="228"><tspan class="cyan">&#160;&#160;&gt;&#160;1080p&#160;&#160;av01&#160;&#160;52.4&#160;MB&#160;+&#160;audio&#160;3.1&#160;MB&#160;&#160;&#160;~55.5&#160;MB&#160;total</tspan></text>
+&#160;&#160;&#160;&#160;<text x="30" y="254"><tspan class="text">&#160;&#160;&#160;&#160;720p&#160;&#160;vp9&#160;&#160;&#160;28.1&#160;MB&#160;+&#160;audio&#160;3.1&#160;MB&#160;&#160;&#160;~31.2&#160;MB&#160;total</tspan></text>
+&#160;&#160;&#160;&#160;<text x="30" y="280"><tspan class="text">&#160;&#160;&#160;&#160;480p&#160;&#160;av01&#160;&#160;14.7&#160;MB&#160;+&#160;audio&#160;3.1&#160;MB&#160;&#160;&#160;~17.8&#160;MB&#160;total</tspan></text>
+&#160;&#160;&#160;&#160;<text x="30" y="306"><tspan class="text">&#160;&#160;&#160;&#160;360p&#160;&#160;av01&#160;&#160;&#160;9.2&#160;MB&#160;+&#160;audio&#160;3.1&#160;MB&#160;&#160;&#160;~12.3&#160;MB&#160;total</tspan></text>
+&#160;&#160;&#160;&#160;<text x="30" y="332"><tspan class="text">&#160;&#160;&#160;&#160;Audio&#160;only&#160;&#160;m4a&#160;128&#160;kbps&#160;&#160;3.1&#160;MB</tspan></text>
+
+&#160;&#160;&#160;&#160;<text x="30" y="368"><tspan class="dim">&#160;&#160;downloading&#160;video</tspan><tspan class="text">&#160;&#160;[#################...........]&#160;&#160;64.2%&#160;&#160;35.6&#160;MB/55.5&#160;MB&#160;&#160;9.1&#160;MB/s&#160;&#160;ETA&#160;00:02</tspan></text>
+
+&#160;&#160;&#160;&#160;<text x="30" y="400"><tspan class="green bold">&#160;&#160;done&#160;&#160;Me&#160;at&#160;the&#160;zoo.mp4</tspan></text>
+&#160;&#160;&#160;&#160;<text x="30" y="424"><tspan class="dim">&#160;&#160;55.5&#160;MB&#160;&#160;-&gt;&#160;&#160;C:\Users\you\Documents\Download&#160;vids</tspan></text>
+
+&#160;&#160;&#160;&#160;<text x="30" y="462"><tspan class="green">PS&#160;C:\Users\you&gt;</tspan><tspan class="text">&#160;ograb&#160;deepseek-r1:1.5b</tspan></text>
+&#160;&#160;&#160;&#160;<text x="30" y="490"><tspan class="text bold">&#160;&#160;deepseek-r1:1.5b</tspan></text>
+&#160;&#160;&#160;&#160;<text x="30" y="514"><tspan class="dim">&#160;&#160;5&#160;blobs,&#160;1.0&#160;GB&#160;total&#160;&#160;|&#160;&#160;https://registry.ollama.ai</tspan></text>
+&#160;&#160;&#160;&#160;<text x="30" y="542"><tspan class="dim">&#160;&#160;downloading&#160;2/5</tspan><tspan class="text">&#160;&#160;[######################......]&#160;&#160;78.3%&#160;&#160;823&#160;MB/1.0&#160;GB&#160;&#160;6.4&#160;MB/s&#160;&#160;ETA&#160;00:28</tspan></text>
+&#160;&#160;&#160;&#160;<text x="30" y="574"><tspan class="green bold">&#160;&#160;installed&#160;&#160;deepseek-r1:1.5b</tspan><tspan class="dim">&#160;&#160;&#160;1.0&#160;GB&#160;&#160;&#160;5&#160;blobs&#160;verified&#160;in&#160;5m&#160;36s</tspan></text>
+  </g>
+
+&#160;&#160;<text x="460" y="626" text-anchor="middle" class="mono dim small">UI&#160;preview&#160;—&#160;same&#160;text&#160;and&#160;layout&#160;the&#160;CLI&#160;prints</text>
+</svg>

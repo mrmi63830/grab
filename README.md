@@ -9,6 +9,10 @@ and any other site supported by [yt-dlp](https://github.com/yt-dlp/yt-dlp).
 If the connection drops, the PC sleeps, or you press Ctrl+C, the next run
 continues from the exact byte that was saved — never from zero.
 
+![grab terminal preview](docs/preview.svg)
+
+*Preview — same text and layout the CLI prints.*
+
 ## Features
 
 - **Parallel chunks** — files are split into 1–8 MB chunks and fetched with
@@ -21,31 +25,53 @@ continues from the exact byte that was saved — never from zero.
   file that was already downloaded.
 - **Subtitles** — `en`, `ur`, `hi` are saved as `.srt` when available.
 - **One MP4** — video and audio are merged with ffmpeg.
+- **Preflight checks** — a missing `yt-dlp` or `ffmpeg` stops the command
+  before the download starts, not after it finishes.
 - **Ollama models** — every blob is SHA-256 verified and the manifest is
   written, so the model shows up in `ollama list` immediately.
 - **Single-line progress** — the line updates in place instead of scrolling.
 
 ## Requirements
 
-| Tool | Used by | Notes |
+| Tool | Used by | Install |
 | --- | --- | --- |
-| Python 3.10+ | both | standard library only — no `pip install` needed |
-| `yt-dlp` on PATH | `grab` | fetches metadata and stream URLs |
-| `ffmpeg` on PATH | `grab` | merges video + audio into one MP4 |
-| Ollama | optional | `ograb` stores models without it; needed to run them |
+| Python 3.10+ | both | [python.org](https://www.python.org/downloads/) |
+| `yt-dlp` | `grab` | `winget install yt-dlp.yt-dlp` · `brew install yt-dlp` · `python -m pip install -U yt-dlp` |
+| `ffmpeg` | `grab` (merging) | `winget install Gyan.FFmpeg` · `brew install ffmpeg` · `sudo apt install ffmpeg` |
+| Ollama | optional | [ollama.com](https://ollama.com) — only needed to run the models |
 
-Windows is the main target (the installer creates `.cmd` shims); the Python
-code itself is cross-platform.
+No Python packages are required: both CLIs use the standard library only.
 
 ## Install
 
+### Windows
+
+From the repository folder:
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-The script writes `grab.cmd` and `ograb.cmd` into
-`%LOCALAPPDATA%\grab\bin` and adds that folder to your user PATH. Open a
-**new** terminal afterwards.
+### macOS / Linux
+
+From the repository folder:
+
+```sh
+chmod +x install.sh
+./install.sh
+```
+
+Both installers create global `grab` / `ograb` commands (`%LOCALAPPDATA%\grab\bin`
+on Windows, `~/.local/bin` on macOS/Linux). Open a **new** terminal afterwards.
+If `~/.local/bin` is not on your PATH, `install.sh` prints the single `export`
+line to add.
+
+You can also run the tools without installing:
+
+```sh
+python grab.py "https://youtu.be/XXXX"    # python3 on macOS/Linux
+python ograb.py llama3.2:3b
+```
 
 ## Quick start
 
@@ -69,13 +95,19 @@ ograb llama3.2:3b                 # install an Ollama model
 
 ```
 grab/
-├─ grab.py        video downloader CLI
-├─ ograb.py       Ollama model downloader CLI
-├─ grabcore/      shared engine and helpers
-├─ install.ps1    creates the global commands
-├─ COMMANDS.md    complete command reference
-└─ STRUCTURE.md   architecture and file map
+├─ grab.py          video downloader CLI
+├─ ograb.py         Ollama model downloader CLI
+├─ grabcore/        shared engine and helpers
+├─ install.ps1      Windows installer
+├─ install.sh       macOS / Linux installer
+├─ docs/preview.svg terminal preview used above
+├─ COMMANDS.md      complete command reference
+└─ STRUCTURE.md     architecture and file map
 ```
 
 Which module does what, where downloads are stored, what a `.grabjson` file
 contains and how a download flows end to end: see **[STRUCTURE.md](STRUCTURE.md)**.
+
+## License
+
+MIT — see **[LICENSE](LICENSE)**.

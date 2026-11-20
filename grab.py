@@ -176,6 +176,22 @@ def merge_streams(video: Path, audio: Path, output: Path) -> Path:
 # --------------------------------------------------------------------------
 # download pipeline
 # --------------------------------------------------------------------------
+def preflight(choice: Choice) -> None:
+    """Check external tools before a single byte is downloaded."""
+    try:
+        ytdlp_bin()
+    except YtdlpError as exc:
+        raise DownloadError(str(exc)) from exc
+    kinds = {stream.kind for stream in choice.streams}
+    if {"video", "audio"} <= kinds and not shutil.which("ffmpeg"):
+        raise DownloadError(
+            "ffmpeg not found on PATH (needed to merge video + audio)\n"
+            "  Windows: winget install Gyan.FFmpeg\n"
+            "  macOS:   brew install ffmpeg\n"
+            "  Linux:   sudo apt install ffmpeg"
+        )
+
+
 def run_choice(
     url: str,
     info: dict,
@@ -184,6 +200,7 @@ def run_choice(
     entry: dict | None = None,
     platform: str = "YouTube",
 ) -> Path:
+    preflight(choice)
     dest = ensure_dest(cfg)
     title = sanitize(guess_title(info))
     streams_plan = []

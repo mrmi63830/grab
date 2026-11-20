@@ -21,7 +21,10 @@ grab/
 │  ├─ state.py          download history + per-chunk state helpers
 │  ├─ ui.py             colors, arrow-key menus, single-line progress
 │  └─ util.py           config, default paths, size formatting, console setup
-├─ install.ps1          creates the global grab / ograb commands
+├─ install.ps1          Windows installer (PowerShell)
+├─ install.sh           macOS / Linux installer (POSIX sh)
+├─ docs/preview.svg     terminal preview used in the README
+├─ LICENSE              MIT license
 ├─ README.md            overview, install, quick start
 ├─ STRUCTURE.md         this file
 └─ COMMANDS.md          complete command reference
@@ -40,6 +43,8 @@ The video CLI. It owns everything the user sees:
   picks the best video + audio for every other site;
 - checks `history.json` for the same link and offers resume / download again /
   show in Explorer;
+- runs `preflight()` before downloading: `yt-dlp` must exist, and `ffmpeg`
+  must exist when video and audio have to be merged;
 - downloads each stream through `grabcore.engine`;
 - names the output file, merges video + audio with ffmpeg, saves subtitles;
 - writes the final status and path to history.
@@ -98,7 +103,7 @@ A list of download records, newest last, capped at 300 entries. One record:
   "title": "Video title",
   "platform": "YouTube",
   "status": "done",
-  "path": "C:\\Users\\meji1\\Documents\\Download vids\\Video title.mp4",
+  "path": "C:\\Users\\<you>\\Documents\\Download vids\\Video title.mp4",
   "size": 123456789,
   "streams": [
     {"kind": "video", "format_id": "137", "file": "..."},
@@ -157,10 +162,12 @@ the last error. `ograb list` uses it to show partial models.
 3. Build the quality list. YouTube shows the arrow-key menu; other sites take
    the best video + audio automatically.
 4. Check history for the same URL.
-5. Create `.grab-tmp/<id>/` and download each stream with the engine.
-6. Merge video + audio into one MP4 with ffmpeg (or move a single stream).
-7. Save subtitles if `en`, `ur` or `hi` exist.
-8. Move the result to the destination folder and update history.
+5. Run preflight: `yt-dlp` must exist; `ffmpeg` must exist if video and audio
+   will be merged. Nothing is downloaded when a tool is missing.
+6. Create `.grab-tmp/<id>/` and download each stream with the engine.
+7. Merge video + audio into one MP4 with ffmpeg (or move a single stream).
+8. Save subtitles if `en`, `ur` or `hi` exist.
+9. Move the result to the destination folder and update history.
 
 ### `ograb <model>`
 

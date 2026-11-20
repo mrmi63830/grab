@@ -40,7 +40,7 @@ When you pass a link that is already in history:
 ```
 already downloaded:
 Me at the zoo
-C:\Users\meji1\Documents\Download vids\Me at the zoo.mp4  (521 KB)
+C:\Users\<you>\Documents\Download vids\Me at the zoo.mp4  (521 KB)
 
 What do you want?
 > Show in Explorer
@@ -115,13 +115,23 @@ grab --version
 
 ## 6. Install / Reinstall
 
+**Windows** (from the repository folder):
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File "C:\Users\meji1\Desktop\grab\install.ps1"
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+**macOS / Linux** (from the repository folder):
+
+```sh
+chmod +x install.sh
+./install.sh
 ```
 
 Open a **new terminal** after installing.
 
-Requirements: `python`, `yt-dlp`, `ffmpeg`.
+Requirements: `python` 3.10+, `yt-dlp`, `ffmpeg`. The video downloader checks
+`yt-dlp` and `ffmpeg` before it starts downloading.
 
 ---
 
@@ -142,11 +152,12 @@ Requirements: `python`, `yt-dlp`, `ffmpeg`.
 
 | Item | Path |
 | --- | --- |
-| Downloaded videos | `C:\Users\meji1\Documents\Download vids` |
+| Downloaded videos | `%USERPROFILE%\Documents\Download vids` |
 | In-progress parts | `...\Download vids\.grab-tmp\` |
 | Config + history | `%LOCALAPPDATA%\grab\` |
-| Source code | `C:\Users\meji1\Desktop\grab` |
-| Global command shim | `%LOCALAPPDATA%\grab\bin\grab.cmd` |
+| Source code | this repository |
+| Windows command shim | `%LOCALAPPDATA%\grab\bin\grab.cmd` |
+| macOS/Linux command shim | `~/.local/bin/grab` |
 
 **Important:** do not delete the `.grab-tmp` folder of an unfinished download —
 that removes the saved progress.
@@ -157,12 +168,13 @@ that removes the saved progress.
 
 | Problem | Fix |
 | --- | --- |
-| `grab` command not found | Open a new terminal, or run `install.ps1` again |
+| `grab` command not found | Open a new terminal, or run `install.ps1` / `install.sh` again |
+| `grab` not found after `install.sh` | Add `~/.local/bin` to PATH: `export PATH="$HOME/.local/bin:$PATH"` |
 | "Sign in to confirm you're not a bot" | `grab config set cookies_from_browser chrome` |
 | Instagram / X asks for login | `grab config set cookies_from_browser edge` |
 | Slow download | `grab config set connections 24` |
 | Download stuck | Ctrl+C, then `grab resume` |
-| `ffmpeg not found` | Add ffmpeg to PATH |
+| `ffmpeg not found` | Install it (the download stops before starting) |
 | Stream URL expired | Run `grab resume` — it fetches fresh URLs and continues from the saved bytes |
 | Wrong quality downloaded | Run `grab <link>` and pick again; choose "Download again" if asked |
 
@@ -247,7 +259,7 @@ saved progress.
 
 | Problem | Fix |
 | --- | --- |
-| `ograb` command not found | Open a new terminal, or run `install.ps1` again |
+| `ograb` command not found | Open a new terminal, or run `install.ps1` / `install.sh` again |
 | `'ollama' not found on PATH` | Install Ollama, or keep going — the model still gets stored |
 | Model missing from `ollama list` | Run `ollama list` again; the manifest is written at the end |
 | Download stopped halfway | `ograb resume` |
