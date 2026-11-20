@@ -162,8 +162,9 @@ the last error. `ograb list` uses it to show partial models.
 3. Build the quality list. YouTube shows the arrow-key menu; other sites take
    the best video + audio automatically.
 4. Check history for the same URL.
-5. Run preflight: `yt-dlp` must exist; `ffmpeg` must exist if video and audio
-   will be merged. Nothing is downloaded when a tool is missing.
+5. Run preflight: `yt-dlp` must exist. If `ffmpeg` is missing, merge-only
+   choices are hidden and only single-file formats are offered, so a download
+   still works (usually 360p/720p on YouTube).
 6. Create `.grab-tmp/<id>/` and download each stream with the engine.
 7. Merge video + audio into one MP4 with ffmpeg (or move a single stream).
 8. Save subtitles if `en`, `ur` or `hi` exist.

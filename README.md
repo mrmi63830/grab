@@ -25,8 +25,9 @@ continues from the exact byte that was saved — never from zero.
   file that was already downloaded.
 - **Subtitles** — `en`, `ur`, `hi` are saved as `.srt` when available.
 - **One MP4** — video and audio are merged with ffmpeg.
-- **Preflight checks** — a missing `yt-dlp` or `ffmpeg` stops the command
-  before the download starts, not after it finishes.
+- **Preflight checks** — a missing `yt-dlp` stops the command before the
+  download starts, not after it finishes. Without `ffmpeg`, merge-only
+  qualities are hidden and a single-file format is downloaded instead.
 - **Ollama models** — every blob is SHA-256 verified and the manifest is
   written, so the model shows up in `ollama list` immediately.
 - **Single-line progress** — the line updates in place instead of scrolling.

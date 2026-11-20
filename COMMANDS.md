@@ -174,7 +174,7 @@ that removes the saved progress.
 | Instagram / X asks for login | `grab config set cookies_from_browser edge` |
 | Slow download | `grab config set connections 24` |
 | Download stuck | Ctrl+C, then `grab resume` |
-| `ffmpeg not found` | Install it (the download stops before starting) |
+| `ffmpeg not found` | Only single-file quality is offered until you install it (needed for 1080p video + audio merge) |
 | Stream URL expired | Run `grab resume` — it fetches fresh URLs and continues from the saved bytes |
 | Wrong quality downloaded | Run `grab <link>` and pick again; choose "Download again" if asked |
 

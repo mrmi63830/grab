@@ -246,8 +246,12 @@ def has_subtitles(info: dict) -> bool:
     return any(subs.get(k) for k in ("en", "ur", "hi"))
 
 
-def build_generic_choice(info: dict) -> Choice:
-    """Non-YouTube: always the best available, no questions asked."""
+def build_generic_choice(info: dict, allow_merge: bool = True) -> Choice | None:
+    """Non-YouTube: always the best available, no questions asked.
+
+    With allow_merge=False only single-file formats are returned, so the
+    download works without ffmpeg. Returns None when no such format exists.
+    """
     formats = [f for f in info.get("formats") or [] if f.get("url")]
 
     progressive = [
@@ -275,6 +279,8 @@ def build_generic_choice(info: dict) -> Choice:
         )
 
     # separate video + audio
+    if not allow_merge:
+        return None
     video_only = [
         f
         for f in formats

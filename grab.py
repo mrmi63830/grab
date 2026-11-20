@@ -176,20 +176,27 @@ def merge_streams(video: Path, audio: Path, output: Path) -> Path:
 # --------------------------------------------------------------------------
 # download pipeline
 # --------------------------------------------------------------------------
+FFMPEG_HINT = (
+    "ffmpeg not found (needed to merge video + audio)\n"
+    "  Windows: winget install Gyan.FFmpeg\n"
+    "  macOS:   brew install ffmpeg\n"
+    "  Linux:   sudo apt install ffmpeg"
+)
+
+
+def needs_merge(choice: Choice) -> bool:
+    """True when the choice has separate streams that ffmpeg must join."""
+    return len(choice.streams) > 1
+
+
 def preflight(choice: Choice) -> None:
     """Check external tools before a single byte is downloaded."""
     try:
         ytdlp_bin()
     except YtdlpError as exc:
         raise DownloadError(str(exc)) from exc
-    kinds = {stream.kind for stream in choice.streams}
-    if {"video", "audio"} <= kinds and not shutil.which("ffmpeg"):
-        raise DownloadError(
-            "ffmpeg not found on PATH (needed to merge video + audio)\n"
-            "  Windows: winget install Gyan.FFmpeg\n"
-            "  macOS:   brew install ffmpeg\n"
-            "  Linux:   sudo apt install ffmpeg"
-        )
+    if needs_merge(choice) and not shutil.which("ffmpeg"):
+        raise DownloadError(FFMPEG_HINT)
 
 
 def run_choice(
@@ -490,9 +497,8 @@ def resume_entry(entry: dict, cfg: dict) -> None:
             entry=entry,
             platform=entry.get("platform") or "Unknown",
         )
-    except DownloadError:
-        # run_choice already printed the reason; keep going with the next item
-        pass
+    except DownloadError as exc:
+        print(color(f"  skipped: {exc}", RED))
 
 
 def pick_choice(choices: list[Choice], title: str, auto: bool = False) -> Choice:
@@ -521,14 +527,39 @@ def flow_interactive(url: str, auto_best: bool = False) -> None:
     print(color(f"\n  fetching info  ({platform}) ...", DIM))
     info = fetch_info_auto(url, cfg)
 
+    have_ffmpeg = bool(shutil.which("ffmpeg"))
     if is_youtube(info):
         choices = build_youtube_choices(info)
+        if not have_ffmpeg:
+            choices = [c for c in choices if not needs_merge(c)]
+            if choices:
+                print(
+                    color(
+                        "  ffmpeg not found: single-file quality only (no merge)",
+                        YELLOW,
+                    )
+                )
         if not choices:
+            if not have_ffmpeg:
+                die("this video has no single-file format, so ffmpeg is required\n" + FFMPEG_HINT)
             die("no downloadable formats found")
         choice = pick_choice(choices, "What do you want to download?", auto_best)
     else:
-        choice = build_generic_choice(info)
-        print(color(f"  {platform}: highest quality selected automatically", DIM))
+        choice = build_generic_choice(info, allow_merge=have_ffmpeg)
+        if choice is None:
+            die(
+                "this site has no single-file format, so ffmpeg is required\n"
+                + FFMPEG_HINT
+            )
+        if not have_ffmpeg:
+            print(
+                color(
+                    f"  {platform}: ffmpeg not found, single-file quality selected",
+                    YELLOW,
+                )
+            )
+        else:
+            print(color(f"  {platform}: highest quality selected automatically", DIM))
 
     run_choice(url, info, choice, cfg, platform=platform)
 
