@@ -15,8 +15,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -29,7 +29,6 @@ from grabcore import __version__, ui
 from grabcore.engine import DownloadError, SegmentedDownloader
 from grabcore.ui import BOLD, CYAN, DIM, GREEN, GREY, Progress, RED, YELLOW, color
 from grabcore.util import (
-    ensure_dest,
     human_size,
     load_config,
     setup_console,
@@ -69,6 +68,9 @@ def http_get(url: str, headers: dict | None = None, timeout: int = 30) -> bytes:
         return resp.read()
 
 
+NAME_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
 def split_model(ref: str) -> tuple[str, str]:
     """llama3.2:3b -> (library/llama3.2, 3b)"""
     ref = ref.strip()
@@ -76,8 +78,16 @@ def split_model(ref: str) -> tuple[str, str]:
         name, tag = ref.rsplit(":", 1)
     else:
         name, tag = ref, "latest"
+    if not name or not tag:
+        raise DownloadError(f"invalid model name: {ref!r}")
     if "/" not in name:
         name = "library/" + name
+    # name and tag become path segments under manifests/, so reject anything
+    # that could escape the models directory or break the registry URL.
+    if not all(NAME_PART.match(part) for part in name.split("/")):
+        raise DownloadError(f"invalid model name: {ref!r}")
+    if not NAME_PART.match(tag):
+        raise DownloadError(f"invalid tag: {tag!r}")
     return name, tag
 
 
@@ -97,6 +107,31 @@ def fetch_manifest(name: str, tag: str) -> tuple[str, dict]:
 
 def blob_rel(digest: str) -> str:
     return "sha256-" + digest.split(":", 1)[-1]
+
+
+def bytes_on_disk(blobs_dir: Path, blobs: list[dict]) -> int:
+    """Bytes of these blobs that are already safely on disk.
+
+    A blob counts as complete when it has no `<blob>.grabjson` state file and
+    its size matches the manifest. A blob with a state file contributes only
+    the chunks it has finished.
+    """
+    total = 0
+    for blob in blobs:
+        dest = blobs_dir / blob_rel(blob["digest"])
+        size = int(blob.get("size") or 0)
+        if not dest.exists():
+            continue
+        state_file = Path(str(dest) + ".grabjson")
+        if state_file.exists():
+            try:
+                st = json.loads(state_file.read_text(encoding="utf-8"))
+                total += sum(int(c.get("done") or 0) for c in st.get("chunks") or [])
+            except Exception:
+                pass
+        elif dest.stat().st_size == size:
+            total += size
+    return total
 
 
 def sha256_file(path: Path, block: int = 4 * 1024 * 1024) -> str:
@@ -184,21 +219,7 @@ def install(name: str, tag: str, cfg: dict, record: dict | None = None) -> None:
     blobs_dir.mkdir(parents=True, exist_ok=True)
 
     # how much of this model is already on disk (complete blobs + partial ones)
-    already = 0
-    for blob in blobs:
-        dest = blobs_dir / blob_rel(blob["digest"])
-        size = int(blob["size"])
-        if not dest.exists():
-            continue
-        state_file = Path(str(dest) + ".grabjson")
-        if state_file.exists():
-            try:
-                st = json.loads(state_file.read_text(encoding="utf-8"))
-                already += sum(int(c.get("done") or 0) for c in st.get("chunks") or [])
-            except Exception:
-                pass
-        elif dest.stat().st_size == size:
-            already += size
+    already = bytes_on_disk(blobs_dir, blobs)
 
     print()
     print(color(f"  {short}:{tag}", BOLD))
@@ -394,18 +415,9 @@ def cmd_list() -> None:
         print()
         print(color("  PARTIAL (resume with: ograb resume)", BOLD))
         for p in partial:
-            done = 0
-            total = 0
-            blobs_dir = ollama_models_dir() / "blobs"
-            for b in p.get("blobs") or []:
-                total += int(b.get("size") or 0)
-                st = Path(str(blobs_dir / blob_rel(b["digest"])) + ".grabjson")
-                if st.exists():
-                    try:
-                        s = json.loads(st.read_text(encoding="utf-8"))
-                        done += sum(int(c.get("done") or 0) for c in s.get("chunks") or [])
-                    except Exception:
-                        pass
+            blobs = p.get("blobs") or []
+            done = bytes_on_disk(ollama_models_dir() / "blobs", blobs)
+            total = sum(int(b.get("size") or 0) for b in blobs)
             pct = (done / total * 100) if total else 0
             print(
                 f"  {p['name'].replace('library/', '') + ':' + p['tag']:<32}"

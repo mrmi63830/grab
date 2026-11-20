@@ -133,7 +133,6 @@ Requirements: `python`, `yt-dlp`, `ffmpeg`.
 | Instagram, X, Threads, Facebook, TikTok, other | Highest quality, no questions asked |
 
 - **Ctrl+C** stops the download and saves progress.
-- **PC off / network drop** → run `grab resume`, it continues where it stopped.
 - **Subtitles** (`en`, `ur`, `hi`) are saved as `.srt` when available.
 - Video and audio are downloaded separately and merged into **MP4**.
 
@@ -164,7 +163,7 @@ that removes the saved progress.
 | Slow download | `grab config set connections 24` |
 | Download stuck | Ctrl+C, then `grab resume` |
 | `ffmpeg not found` | Add ffmpeg to PATH |
-| Stream URL expired | Run `grab <link>` again (fresh download) |
+| Stream URL expired | Run `grab resume` — it fetches fresh URLs and continues from the saved bytes |
 | Wrong quality downloaded | Run `grab <link>` and pick again; choose "Download again" if asked |
 
 ---
@@ -182,16 +181,10 @@ that removes the saved progress.
 
 # ograb — Ollama model downloader
 
-`ograb` uses the same engine as `grab`, but for Ollama models instead of videos.
-
-- Checks that Ollama is installed.
-- Shows the top 3 recommended models (plus a longer list).
-- Downloads every blob with 16 parallel range requests.
-- Verifies every blob with SHA-256 against the registry digest.
-- Installs the model directly into `~/.ollama/models`, so it appears in
-  `ollama list` right away.
-- If a download stops halfway, `ograb resume` continues from the exact byte
-  it stopped at — nothing restarts from zero.
+`ograb` uses the same engine as `grab` (section 10). Every blob is split into
+parallel chunks and verified with SHA-256, then written into
+`~/.ollama/models` together with its manifest, so the model appears in
+`ollama list` immediately.
 
 ## 1. Download a model
 

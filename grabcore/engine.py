@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
 
 from . import state as state_store
-from .ui import Progress, color, DIM, RESET, YELLOW
+from .ui import Progress, color, DIM, YELLOW
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -70,7 +70,7 @@ def probe(url: str, headers: dict | None = None, timeout: int = 30) -> tuple[int
         raise DownloadError(f"HTTP {exc.code} while probing stream") from exc
 
 
-def _plan_chunks(total: int, connections: int) -> list[dict]:
+def _plan_chunks(total: int) -> list[dict]:
     # aim for ~64 chunks so resume granularity stays small, but keep them
     # at least 1 MB and at most 8 MB
     chunk = max(1024 * 1024, min(8 * 1024 * 1024, total // 64 or total))
@@ -112,6 +112,7 @@ class SegmentedDownloader:
         self.chunks: list[dict] = []
         self.lock = threading.Lock()
         self.fp = None
+        self._range_ok = True
         self._abort = threading.Event()
 
     # ------------------------------------------------------------------ prep
@@ -134,12 +135,11 @@ class SegmentedDownloader:
 
         if self.total is None:
             self.total, supports = probe(self.url, self.headers, self.timeout)
-            if not supports:
-                self.total = self.total  # may still be known from Content-Length
-        if not self.total:
-            return  # will fall back to single stream
+            self._range_ok = supports
+        if not self.total or not self._range_ok:
+            return  # plain single-stream download
 
-        self.chunks = _plan_chunks(self.total, self.connections)
+        self.chunks = _plan_chunks(self.total)
         state_store.save_state(
             self.path,
             {"version": 1, "total": self.total, "url": self.url, "chunks": self.chunks},
@@ -213,7 +213,6 @@ class SegmentedDownloader:
         with urllib.request.urlopen(
             urllib.request.Request(self.url, headers=headers), timeout=self.timeout
         ) as resp, open(self.path, "wb") as fp:
-            total = self.total
             while True:
                 block = resp.read(BLOCK)
                 if not block:
@@ -221,6 +220,13 @@ class SegmentedDownloader:
                 fp.write(block)
                 if self.progress:
                     self.progress.add(len(block))
+
+    def _verify_size(self) -> None:
+        if not self.total:
+            return
+        size = self.path.stat().st_size if self.path.exists() else 0
+        if size != self.total:
+            raise DownloadError(f"size mismatch: got {size}, expected {self.total}")
 
     # ------------------------------------------------------------------ run
     def run(self) -> Path:
@@ -233,9 +239,14 @@ class SegmentedDownloader:
                 self.progress.start()
             try:
                 self._single_stream()
+            except DownloadError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - network errors are expected
+                raise DownloadError(f"single-stream download failed: {exc}") from exc
             finally:
                 if self._own_progress:
                     self.progress.stop()
+            self._verify_size()
             return self.path
 
         existing = self.path if self.path.exists() else None
@@ -277,9 +288,14 @@ class SegmentedDownloader:
                 self.progress.start()
             try:
                 self._single_stream()
+            except DownloadError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - network errors are expected
+                raise DownloadError(f"single-stream download failed: {exc}") from exc
             finally:
                 if self._own_progress:
                     self.progress.stop()
+            self._verify_size()
             return self.path
         except KeyboardInterrupt:
             self._abort.set()
@@ -298,9 +314,7 @@ class SegmentedDownloader:
         if self._own_progress:
             self.progress.stop()
 
-        size = self.path.stat().st_size if self.path.exists() else 0
-        if size != self.total:
-            raise DownloadError(f"size mismatch: got {size}, expected {self.total}")
+        self._verify_size()
         state_store.drop_state(self.path)
         return self.path
 

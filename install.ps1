@@ -11,8 +11,8 @@ if (-not (Test-Path $entry)) {
     throw "grab.py not found next to install.ps1"
 }
 
-$python = (Get-Command python).Source
-if (-not $python) { throw "python not found on PATH" }
+$python = (Get-Command python -ErrorAction SilentlyContinue).Source
+if (-not $python) { throw "python not found on PATH - install Python 3.10 or newer first" }
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 

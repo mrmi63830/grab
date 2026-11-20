@@ -12,7 +12,6 @@ Usage:
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -38,7 +37,7 @@ from grabcore.sources import (
     is_youtube,
     ytdlp_bin,
 )
-from grabcore.ui import BOLD, CYAN, DIM, GREEN, GREY, RED, RESET, YELLOW, color
+from grabcore.ui import BOLD, CYAN, DIM, GREEN, GREY, RED, YELLOW, color
 from grabcore.util import (
     CONFIG_PATH,
     ensure_dest,
@@ -246,12 +245,11 @@ def run_choice(
     print()
 
     paths: dict[str, Path] = {}
-    total_all = sum((s.fmt.get("filesize") or s.fmt.get("filesize_approx") or 0) for s in choice.streams)
 
     try:
         for idx, (stream, plan) in enumerate(zip(choice.streams, streams_plan), start=1):
             path = Path(plan["file"])
-            label = f"[{idx}/{len(choice.streams)}] {stream.kind}"
+            label = f"downloading {stream.kind}"
             if stream.is_direct:
                 size = stream.fmt.get("filesize") or stream.fmt.get("filesize_approx")
                 dl = SegmentedDownloader(
@@ -362,8 +360,9 @@ def confirm_existing(entry: dict, auto: bool = False) -> tuple[str, dict | None]
     title = entry.get("title") or entry.get("url") or "this link"
     done, total = entry_progress(entry)
     pct = (done / total * 100) if total else 0.0
-    path = Path(entry.get("path") or "")
-    file_ok = bool(entry.get("path")) and path.exists()
+    path_txt = entry.get("path") or ""
+    path = Path(path_txt) if path_txt else None
+    file_ok = bool(path and path.exists())
 
     if status == "done" and file_ok:
         print()
@@ -474,7 +473,8 @@ def resume_entry(entry: dict, cfg: dict) -> None:
             entry=entry,
             platform=entry.get("platform") or "Unknown",
         )
-    except Exception:
+    except DownloadError:
+        # run_choice already printed the reason; keep going with the next item
         pass
 
 
@@ -619,11 +619,17 @@ def cmd_config(args: list[str]) -> None:
         key, value = args[1], args[2]
         if key not in cfg:
             die(f"unknown setting: {key}")
-        if key == "connections":
-            value = int(value)
-        elif key == "retries":
-            value = int(value)
-        elif key in ("dest", "cookies_from_browser"):
+        if key in ("connections", "retries"):
+            try:
+                number = int(value)
+            except ValueError:
+                die(f"{key} must be a number, got: {value}")
+            if key == "connections" and not 1 <= number <= 32:
+                die("connections must be between 1 and 32")
+            if key == "retries" and not 1 <= number <= 50:
+                die("retries must be between 1 and 50")
+            value = number
+        else:
             value = str(value)
         cfg[key] = value
         save_config(cfg)
