@@ -113,7 +113,7 @@ grab --version
 
 ---
 
-## 6. Install / Reinstall
+## 6. Install / Update
 
 **First-time setup** — checks Python, `yt-dlp` and `ffmpeg`, downloads what is
 missing into `%LOCALAPPDATA%\grab\bin`:
@@ -122,6 +122,19 @@ missing into `%LOCALAPPDATA%\grab\bin`:
 grab setup          # asks before downloading
 grab setup --yes    # no prompt
 ```
+
+**Updating tools** — sites change, so `yt-dlp` needs refreshing now and then:
+
+```powershell
+grab update          # yt-dlp (the usual fix when a link stops working)
+grab update ffmpeg   # Windows: replace the ffmpeg build
+grab update all      # both
+grab setup --refresh # update yt-dlp while checking every requirement
+```
+
+An interrupted update keeps the old working binary; run the same command again
+to resume. On macOS/Linux, `grab update ffmpeg` prints the package-manager
+command instead.
 
 Then install the global commands.
 
@@ -166,6 +179,7 @@ platforms use their package manager. Details: [REQUIREMENTS.md](REQUIREMENTS.md)
 | Downloaded videos | `%USERPROFILE%\Documents\Download vids` |
 | In-progress parts | `...\Download vids\.grab-tmp\` |
 | Config + history | `%LOCALAPPDATA%\grab\` |
+| Single-instance lock | `%LOCALAPPDATA%\grab\grab.lock` (deleted automatically) |
 | Downloaded tools (`grab setup`) | `%LOCALAPPDATA%\grab\bin\` |
 | Source code | this repository |
 | Windows command shim | `%LOCALAPPDATA%\grab\bin\grab.cmd` |
@@ -184,6 +198,8 @@ that removes the saved progress.
 | `grab` not found after `install.sh` | Add `~/.local/bin` to PATH: `export PATH="$HOME/.local/bin:$PATH"` |
 | "Sign in to confirm you're not a bot" | `grab config set cookies_from_browser chrome` |
 | Instagram / X asks for login | `grab config set cookies_from_browser edge` |
+| Site suddenly stops working | `grab update` (refreshes the yt-dlp extractors) |
+| "another grab/ograb download is already running" | Wait for it to finish; if it crashed, delete `%LOCALAPPDATA%\grab\grab.lock` |
 | Slow download | `grab config set connections 24` |
 | Download stuck | Ctrl+C, then `grab resume` |
 | `ffmpeg not found` | Only single-file quality is offered until you install it (needed for 1080p video + audio merge) |

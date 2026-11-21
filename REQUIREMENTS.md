@@ -51,6 +51,9 @@ non-interactive shells use this form.
 - The first `grab <url>` run checks the tools too: an interactive run asks
   before downloading; `grab -y <url>` installs without asking.
 - `grab setup` is safe to run again — finished tools are skipped.
+- `grab update` refreshes what `grab setup` already installed. This is the fix
+  when a site changes and an extractor stops working; `grab setup --refresh`
+  does the same while re-checking every requirement.
 
 ## Manual install
 

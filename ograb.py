@@ -465,9 +465,28 @@ def usage() -> None:
     )
 
 
+def guard_single_instance() -> None:
+    """Refuse to start a second download or tool install at the same time."""
+    from grabcore.lock import AlreadyRunning, acquire
+
+    try:
+        acquire()
+    except AlreadyRunning as exc:
+        print(
+            color(
+                f"\n  error: another grab/ograb download is already running "
+                f"(pid {exc.pid}).",
+                RED,
+            )
+        )
+        print(color(f"  wait for it to finish, or delete: {exc.path}", DIM))
+        raise SystemExit(1)
+
+
 def main(argv: list[str]) -> None:
     setup_console()
     if not argv:
+        guard_single_instance()
         menu()
         return
     cmd = argv[0].lower()
@@ -481,9 +500,11 @@ def main(argv: list[str]) -> None:
         cmd_list()
         return
     if cmd == "resume":
+        guard_single_instance()
         cmd_resume()
         return
 
+    guard_single_instance()
     cfg = load_config()
     name, tag = split_model(argv[0])
     install(name, tag, cfg)

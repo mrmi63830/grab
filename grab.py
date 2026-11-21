@@ -65,6 +65,20 @@ def die(msg: str, code: int = 1) -> None:
     sys.exit(code)
 
 
+def guard_single_instance() -> None:
+    """Refuse to start a second download or tool install at the same time."""
+    from grabcore.lock import AlreadyRunning, acquire
+
+    try:
+        acquire()
+    except AlreadyRunning as exc:
+        die(
+            f"another grab/ograb download is already running (pid {exc.pid}).\n"
+            f"  wait for it to finish, or delete this file if it crashed:\n"
+            f"  {exc.path}"
+        )
+
+
 def ffmpeg_bin() -> str | None:
     """ffmpeg from grab's private bin first, then PATH."""
     return tool_path("ffmpeg")
@@ -705,6 +719,8 @@ def usage() -> None:
     grab <url>                download (platform auto-detected)
     grab -y <url>             skip menus, take the best quality
     grab setup                check and install yt-dlp + ffmpeg
+    grab setup --refresh      update yt-dlp while checking tools
+    grab update [target]      update yt-dlp (default), ffmpeg, or all
     grab list                 show downloads
     grab resume [id]          continue an incomplete download
     grab config               show settings
@@ -754,6 +770,7 @@ def main(argv: list[str]) -> None:
 
     if not argv:
         banner()
+        guard_single_instance()
         ensure_requirements(auto_best)
         flow_platform_menu()
         return
@@ -768,11 +785,19 @@ def main(argv: list[str]) -> None:
     if cmd == "setup":
         from grabcore.setup import run_setup
 
-        sys.exit(run_setup(assume_yes=auto_best))
+        guard_single_instance()
+        refresh = any(a in ("--refresh", "-r") for a in argv[1:])
+        sys.exit(run_setup(assume_yes=auto_best, refresh=refresh))
+    if cmd in ("update", "upgrade"):
+        from grabcore.setup import run_update
+
+        guard_single_instance()
+        sys.exit(run_update(argv[1] if len(argv) > 1 else "yt-dlp"))
     if cmd == "list":
         cmd_list()
         return
     if cmd == "resume":
+        guard_single_instance()
         flow_resume(argv[1] if len(argv) > 1 else None)
         return
     if cmd == "config":
@@ -786,6 +811,7 @@ def main(argv: list[str]) -> None:
         else:
             die("that does not look like a link")
     banner()
+    guard_single_instance()
     ensure_requirements(auto_best)
     try:
         flow_interactive(url, auto_best=auto_best)

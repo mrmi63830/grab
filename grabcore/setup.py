@@ -84,26 +84,65 @@ def _verify(exe: Path, args: list[str], name: str) -> None:
         raise SetupError(f"{name} downloaded but exited with code {proc.returncode}")
 
 
-def install_ytdlp() -> str:
+def _tool_version(exe: Path, args: list[str]) -> str:
+    try:
+        proc = subprocess.run(
+            [str(exe), *args],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    text = (proc.stdout or proc.stderr or "").strip()
+    return text.splitlines()[0].strip() if text else ""
+
+
+def _swap(src: Path, dst: Path) -> None:
+    """Replace dst only after the new binary is fully copied next to it."""
+    tmp = dst.with_name(dst.name + ".new")
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+
+
+def install_ytdlp(force: bool = False) -> str:
     dest = _bin_dir() / ("yt-dlp.exe" if os.name == "nt" else "yt-dlp")
-    if dest.is_file():
+    tmp = dest.with_name(dest.name + ".new")
+    old = _tool_version(dest, ["--version"]) if dest.is_file() else ""
+
+    if dest.is_file() and not force:
         try:
             _verify(dest, ["--version"], "yt-dlp")
             print(color(f"  yt-dlp already installed: {dest}", DIM))
             return str(dest)
         except SetupError:
-            pass
+            old = ""
+
+    # download beside the old binary, then swap - an interrupted update keeps
+    # the working copy instead of leaving a half-written exe in its place.
     try:
-        _download(YTDLP_URL, dest, "yt-dlp")
+        _download(YTDLP_URL, tmp, "yt-dlp")
+        if os.name != "nt":
+            tmp.chmod(0o755)
+        _verify(tmp, ["--version"], "yt-dlp")
     except DownloadError as exc:
         raise SetupError(f"yt-dlp download failed: {exc}") from exc
+    except SetupError:
+        tmp.unlink(missing_ok=True)
+        raise
+    os.replace(tmp, dest)
     if os.name != "nt":
         dest.chmod(0o755)
-    _verify(dest, ["--version"], "yt-dlp")
+
+    new = _tool_version(dest, ["--version"])
+    if old and new and old != new:
+        print(color(f"  yt-dlp updated: {old} -> {new}", GREEN))
+    elif force and new:
+        print(color(f"  yt-dlp is up to date: {new}", GREEN))
     return str(dest)
 
 
-def install_ffmpeg() -> str:
+def install_ffmpeg(force: bool = False) -> str:
     if os.name != "nt":
         raise SetupError(
             "automatic ffmpeg install is Windows-only\n"
@@ -117,6 +156,8 @@ def install_ffmpeg() -> str:
     extract = work / "ffmpeg"
 
     shutil.rmtree(extract, ignore_errors=True)
+    if force:
+        archive.unlink(missing_ok=True)
 
     try:
         _verify(sevenzip, [], "7zr")
@@ -152,9 +193,9 @@ def install_ffmpeg() -> str:
         raise SetupError("ffmpeg.exe not found inside the archive")
 
     bin_dir = _bin_dir()
-    shutil.copy2(found, bin_dir / "ffmpeg.exe")
+    _swap(found, bin_dir / "ffmpeg.exe")
     if probef:
-        shutil.copy2(probef, bin_dir / "ffprobe.exe")
+        _swap(probef, bin_dir / "ffprobe.exe")
 
     shutil.rmtree(extract, ignore_errors=True)
     archive.unlink(missing_ok=True)
@@ -162,11 +203,14 @@ def install_ffmpeg() -> str:
 
     ffmpeg = bin_dir / "ffmpeg.exe"
     _verify(ffmpeg, ["-version"], "ffmpeg")
+    version = _tool_version(ffmpeg, ["-version"])
+    if version:
+        print(color(f"  ffmpeg {version}", GREEN))
     shutil.rmtree(work, ignore_errors=True)
     return str(ffmpeg)
 
 
-def run_setup(assume_yes: bool = False) -> int:
+def run_setup(assume_yes: bool = False, refresh: bool = False) -> int:
     print(color("\n  checking requirements", BOLD))
     tools = check_tools()
     for name, where in tools.items():
@@ -184,6 +228,20 @@ def run_setup(assume_yes: bool = False) -> int:
             )
         )
         return 1
+
+    if refresh:
+        try:
+            install_ytdlp(force=True)
+        except (SetupError, DownloadError) as exc:
+            print(color(f"\n  error: {exc}", RED))
+            print(
+                color(
+                    "  partial files are kept - run `grab setup --refresh` again to resume.",
+                    DIM,
+                )
+            )
+            return 1
+        tools = check_tools()
 
     missing = [name for name, where in tools.items() if not where]
     if not missing:
@@ -222,4 +280,37 @@ def run_setup(assume_yes: bool = False) -> int:
         if where:
             print(f"    {name:<8} " + color(where, GREEN))
     print(color("\n  all set - grab is ready.", GREEN))
+    return 0
+
+
+def run_update(what: str = "yt-dlp") -> int:
+    """Refresh a tool that grab manages. Sites change, builds age."""
+    what = (what or "yt-dlp").lower()
+    if what not in ("yt-dlp", "ffmpeg", "all"):
+        print(color(f"\n  error: unknown target: {what}", RED))
+        print(color("  usage: grab update [yt-dlp|ffmpeg|all]", DIM))
+        return 2
+
+    print(color(f"\n  updating {what}", BOLD))
+    try:
+        if what in ("yt-dlp", "all"):
+            install_ytdlp(force=True)
+        if what in ("ffmpeg", "all"):
+            if os.name != "nt":
+                print(color("  ffmpeg is managed by your package manager:", YELLOW))
+                print("    macOS: brew upgrade ffmpeg")
+                print("    Linux: sudo apt update && sudo apt install --only-upgrade ffmpeg")
+            else:
+                install_ffmpeg(force=True)
+    except (SetupError, DownloadError) as exc:
+        print(color(f"\n  error: {exc}", RED))
+        print(
+            color(
+                "  partial files are kept - run the same command again to resume.",
+                DIM,
+            )
+        )
+        return 1
+
+    print(color("\n  update complete.", GREEN))
     return 0
