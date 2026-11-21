@@ -17,6 +17,7 @@ grab/
 ├─ grabcore/            shared library used by both CLIs
 │  ├─ __init__.py       version string
 │  ├─ engine.py         segmented downloader + resume engine
+│  ├─ setup.py          requirement check + yt-dlp / ffmpeg installer
 │  ├─ sources.py        platform detection, yt-dlp, quality choices
 │  ├─ state.py          download history + per-chunk state helpers
 │  ├─ ui.py             colors, arrow-key menus, single-line progress
@@ -26,6 +27,7 @@ grab/
 ├─ docs/preview.svg     terminal preview used in the README
 ├─ LICENSE              MIT license
 ├─ README.md            overview, install, quick start
+├─ REQUIREMENTS.md      dependencies, grab setup, manual install
 ├─ STRUCTURE.md         this file
 └─ COMMANDS.md          complete command reference
 ```
@@ -36,7 +38,10 @@ grab/
 
 The video CLI. It owns everything the user sees:
 
-- parses `grab`, `grab <url>`, `grab list`, `grab resume`, `grab config`;
+- parses `grab`, `grab <url>`, `grab setup`, `grab list`, `grab resume`,
+  `grab config`;
+- before a download, checks `yt-dlp` / `ffmpeg` and offers to install what is
+  missing (`grab setup`, or automatic with `-y`);
 - shows the platform menu and asks for a link;
 - fetches metadata through `grabcore.sources`;
 - builds the YouTube quality menu (720p / 480p / 360p / audio / subtitles) or
@@ -67,6 +72,7 @@ The Ollama CLI. It talks to the Ollama registry instead of yt-dlp:
 | Module | Responsibility | Change it when... |
 | --- | --- | --- |
 | `grabcore/engine.py` | Splits a stream into chunks, runs worker threads, persists offsets, retries failures, falls back to single stream, verifies the final size | transfer, retry or resume logic changes |
+| `grabcore/setup.py` | Checks Python / yt-dlp / ffmpeg, downloads missing tools into `%LOCALAPPDATA%\grab\bin`, extracts ffmpeg, verifies both | a download URL or install step changes |
 | `grabcore/sources.py` | Maps hosts to platform names, reads `yt-dlp -J` metadata, builds quality choices, lists subtitles, runs yt-dlp for streaming manifests | a new site or quality rule is needed |
 | `grabcore/state.py` | Loads/saves `history.json` (last 300 entries) and `<file>.grabjson` chunk maps | the state format changes |
 | `grabcore/ui.py` | ANSI colors, the `msvcrt` arrow-key selector, the single-line progress bar | output or menus look different |
@@ -148,6 +154,7 @@ the last error. `ograb list` uses it to show partial models.
 | Downloaded videos | `C:\Users\<you>\Documents\Download vids` | yes |
 | In-progress video parts | `<dest>\.grab-tmp\<id>\` | no — loses resume data |
 | Config + history | `%LOCALAPPDATA%\grab\` | yes — resets settings/history |
+| Downloaded tools (`grab setup`) | `%LOCALAPPDATA%\grab\bin\` | yes — run `grab setup` to restore |
 | Chunk progress | `<file>.grabjson` | no — loses resume data |
 | Ollama blobs | `%USERPROFILE%\.ollama\models\blobs\` | no — breaks installed models |
 | Ollama manifests | `%USERPROFILE%\.ollama\models\manifests*\` | no — hides models from `ollama list` |
@@ -158,17 +165,19 @@ the last error. `ograb list` uses it to show partial models.
 ### `grab <url>`
 
 1. Detect the platform from the host name.
-2. Ask `yt-dlp` for metadata (title, formats, sizes, subtitles, cookies).
-3. Build the quality list. YouTube shows the arrow-key menu; other sites take
+2. Check requirements: if `yt-dlp` or `ffmpeg` is missing, offer `grab setup`
+   (`-y` installs without asking).
+3. Ask `yt-dlp` for metadata (title, formats, sizes, subtitles, cookies).
+4. Build the quality list. YouTube shows the arrow-key menu; other sites take
    the best video + audio automatically.
-4. Check history for the same URL.
-5. Run preflight: `yt-dlp` must exist. If `ffmpeg` is missing, merge-only
+5. Check history for the same URL.
+6. Run preflight: `yt-dlp` must exist. If `ffmpeg` is missing, merge-only
    choices are hidden and only single-file formats are offered, so a download
    still works (usually 360p/720p on YouTube).
-6. Create `.grab-tmp/<id>/` and download each stream with the engine.
-7. Merge video + audio into one MP4 with ffmpeg (or move a single stream).
-8. Save subtitles if `en`, `ur` or `hi` exist.
-9. Move the result to the destination folder and update history.
+7. Create `.grab-tmp/<id>/` and download each stream with the engine.
+8. Merge video + audio into one MP4 with ffmpeg (or move a single stream).
+9. Save subtitles if `en`, `ur` or `hi` exist.
+10. Move the result to the destination folder and update history.
 
 ### `ograb <model>`
 
@@ -187,6 +196,7 @@ the last error. `ograb list` uses it to show partial models.
 | Change quality options or size labels | `grabcore/sources.py` → `build_youtube_choices` |
 | Change chunk size, retries or backoff | `grabcore/engine.py` |
 | Change default connections, retries or save folder | `grabcore/util.py` → `DEFAULT_CONFIG` |
+| Change dependency download URLs or install steps | `grabcore/setup.py` |
 | Add a new `grab` subcommand | `grab.py` → `main()` |
 | Change colors, menus or the progress line | `grabcore/ui.py` |
 | Change Ollama registry hosts or manifest layout | `ograb.py` |

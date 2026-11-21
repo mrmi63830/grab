@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
-from .util import human_size
+from .util import human_size, tool_path
 
 PLATFORMS = [
     ("YouTube", ("youtube.com", "youtu.be", "youtube-nocookie.com")),
@@ -36,15 +35,15 @@ def detect_platform(url: str) -> str:
 
 
 def ytdlp_bin() -> str:
-    for name in ("yt-dlp", "yt-dlp.exe"):
-        found = shutil.which(name)
-        if found:
-            return found
+    found = tool_path("yt-dlp")
+    if found:
+        return found
     raise YtdlpError(
         "yt-dlp not found on PATH\n"
         "  Windows: winget install yt-dlp.yt-dlp\n"
         "  macOS:   brew install yt-dlp\n"
-        "  Linux:   python3 -m pip install -U yt-dlp"
+        "  Linux:   python3 -m pip install -U yt-dlp\n"
+        "  or run:  grab setup"
     )
 
 

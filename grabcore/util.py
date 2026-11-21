@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -23,6 +24,19 @@ DEFAULT_CONFIG = {
 def app_dir() -> Path:
     APP_DIR.mkdir(parents=True, exist_ok=True)
     return APP_DIR
+
+
+def tool_path(name: str) -> str | None:
+    """Find an external tool, preferring grab's own bin folder over PATH.
+
+    `grab setup` downloads yt-dlp / ffmpeg into APP_DIR/bin, so the tools work
+    even when the user PATH is not editable (or a new terminal is not open).
+    """
+    exe = name + ".exe" if os.name == "nt" else name
+    local = APP_DIR / "bin" / exe
+    if local.is_file():
+        return str(local)
+    return shutil.which(name) or shutil.which(exe)
 
 
 # --------------------------------------------------------------------------

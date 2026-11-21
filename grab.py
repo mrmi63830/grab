@@ -46,6 +46,7 @@ from grabcore.util import (
     sanitize,
     save_config,
     setup_console,
+    tool_path,
     unique_path,
 )
 
@@ -62,6 +63,11 @@ def banner() -> None:
 def die(msg: str, code: int = 1) -> None:
     print(color(f"\n  error: {msg}\n", RED))
     sys.exit(code)
+
+
+def ffmpeg_bin() -> str | None:
+    """ffmpeg from grab's private bin first, then PATH."""
+    return tool_path("ffmpeg")
 
 
 def ask(prompt: str) -> str:
@@ -136,7 +142,7 @@ def download_subs(url: str, dest: Path, title: str, cfg: dict) -> None:
 
 
 def convert_vtt_to_srt(src: Path, dst: Path) -> bool:
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = ffmpeg_bin()
     if not ffmpeg:
         return False
     proc = subprocess.run(
@@ -147,9 +153,11 @@ def convert_vtt_to_srt(src: Path, dst: Path) -> bool:
 
 
 def merge_streams(video: Path, audio: Path, output: Path) -> Path:
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = ffmpeg_bin()
     if not ffmpeg:
-        raise DownloadError("ffmpeg not found on PATH (needed to merge video+audio)")
+        raise DownloadError(
+            "ffmpeg not found (needed to merge video+audio) - run: grab setup"
+        )
     cmd = [
         ffmpeg,
         "-y",
@@ -178,6 +186,7 @@ def merge_streams(video: Path, audio: Path, output: Path) -> Path:
 # --------------------------------------------------------------------------
 FFMPEG_HINT = (
     "ffmpeg not found (needed to merge video + audio)\n"
+    "  run: grab setup            (downloads it automatically)\n"
     "  Windows: winget install Gyan.FFmpeg\n"
     "  macOS:   brew install ffmpeg\n"
     "  Linux:   sudo apt install ffmpeg"
@@ -195,7 +204,7 @@ def preflight(choice: Choice) -> None:
         ytdlp_bin()
     except YtdlpError as exc:
         raise DownloadError(str(exc)) from exc
-    if needs_merge(choice) and not shutil.which("ffmpeg"):
+    if needs_merge(choice) and not ffmpeg_bin():
         raise DownloadError(FFMPEG_HINT)
 
 
@@ -527,7 +536,7 @@ def flow_interactive(url: str, auto_best: bool = False) -> None:
     print(color(f"\n  fetching info  ({platform}) ...", DIM))
     info = fetch_info_auto(url, cfg)
 
-    have_ffmpeg = bool(shutil.which("ffmpeg"))
+    have_ffmpeg = bool(ffmpeg_bin())
     if is_youtube(info):
         choices = build_youtube_choices(info)
         if not have_ffmpeg:
@@ -695,6 +704,7 @@ def usage() -> None:
     grab                      choose a platform, paste a link
     grab <url>                download (platform auto-detected)
     grab -y <url>             skip menus, take the best quality
+    grab setup                check and install yt-dlp + ffmpeg
     grab list                 show downloads
     grab resume [id]          continue an incomplete download
     grab config               show settings
@@ -707,6 +717,28 @@ def usage() -> None:
   files: {load_config()['dest']}
 """
     )
+
+
+def ensure_requirements(assume_yes: bool = False) -> None:
+    """Offer to install missing yt-dlp / ffmpeg before a download starts."""
+    from grabcore.setup import missing_tools, python_ok, run_setup
+
+    if not python_ok():
+        die(
+            "python 3.10 or newer is required\n"
+            "  https://www.python.org/downloads/"
+        )
+    missing = missing_tools()
+    if not missing:
+        return
+    if not assume_yes:
+        if not sys.stdin.isatty():
+            print(color("  run: grab setup   (installs the missing tools)", YELLOW))
+            return
+        answer = ask(f"download {', '.join(missing)} now? [Y/n]")
+        if answer.lower() in ("n", "no"):
+            return
+    run_setup(assume_yes=True)
 
 
 def main(argv: list[str]) -> None:
@@ -722,6 +754,7 @@ def main(argv: list[str]) -> None:
 
     if not argv:
         banner()
+        ensure_requirements(auto_best)
         flow_platform_menu()
         return
 
@@ -732,6 +765,10 @@ def main(argv: list[str]) -> None:
     if cmd in ("-v", "--version"):
         print(f"{APP} {__version__}")
         return
+    if cmd == "setup":
+        from grabcore.setup import run_setup
+
+        sys.exit(run_setup(assume_yes=auto_best))
     if cmd == "list":
         cmd_list()
         return
@@ -749,6 +786,7 @@ def main(argv: list[str]) -> None:
         else:
             die("that does not look like a link")
     banner()
+    ensure_requirements(auto_best)
     try:
         flow_interactive(url, auto_best=auto_best)
     except YtdlpError as exc:

@@ -115,6 +115,16 @@ grab --version
 
 ## 6. Install / Reinstall
 
+**First-time setup** — checks Python, `yt-dlp` and `ffmpeg`, downloads what is
+missing into `%LOCALAPPDATA%\grab\bin`:
+
+```powershell
+grab setup          # asks before downloading
+grab setup --yes    # no prompt
+```
+
+Then install the global commands.
+
 **Windows** (from the repository folder):
 
 ```powershell
@@ -130,8 +140,9 @@ chmod +x install.sh
 
 Open a **new terminal** after installing.
 
-Requirements: `python` 3.10+, `yt-dlp`, `ffmpeg`. The video downloader checks
-`yt-dlp` and `ffmpeg` before it starts downloading.
+Requirements: `python` 3.10+, `yt-dlp`, `ffmpeg`. `grab setup` installs
+`yt-dlp` (all platforms) and `ffmpeg` (Windows) without admin rights; other
+platforms use their package manager. Details: [REQUIREMENTS.md](REQUIREMENTS.md).
 
 ---
 
@@ -155,6 +166,7 @@ Requirements: `python` 3.10+, `yt-dlp`, `ffmpeg`. The video downloader checks
 | Downloaded videos | `%USERPROFILE%\Documents\Download vids` |
 | In-progress parts | `...\Download vids\.grab-tmp\` |
 | Config + history | `%LOCALAPPDATA%\grab\` |
+| Downloaded tools (`grab setup`) | `%LOCALAPPDATA%\grab\bin\` |
 | Source code | this repository |
 | Windows command shim | `%LOCALAPPDATA%\grab\bin\grab.cmd` |
 | macOS/Linux command shim | `~/.local/bin/grab` |

@@ -34,14 +34,15 @@ continues from the exact byte that was saved — never from zero.
 
 ## Requirements
 
-| Tool | Used by | Install |
-| --- | --- | --- |
-| Python 3.10+ | both | [python.org](https://www.python.org/downloads/) |
-| `yt-dlp` | `grab` | `winget install yt-dlp.yt-dlp` · `brew install yt-dlp` · `python -m pip install -U yt-dlp` |
-| `ffmpeg` | `grab` (merging) | `winget install Gyan.FFmpeg` · `brew install ffmpeg` · `sudo apt install ffmpeg` |
-| Ollama | optional | [ollama.com](https://ollama.com) — only needed to run the models |
+`grab setup` checks everything and downloads what is missing:
 
-No Python packages are required: both CLIs use the standard library only.
+- **Python 3.10+** — already running when you start grab
+- **`yt-dlp`** — fetched automatically
+- **`ffmpeg`** — fetched automatically on Windows; needed for HD merge
+- **Ollama** — optional, only to run the models
+
+Versions, manual commands, sizes and offline behaviour:
+**[REQUIREMENTS.md](REQUIREMENTS.md)**.
 
 ## Install
 
@@ -77,6 +78,7 @@ python ograb.py llama3.2:3b
 ## Quick start
 
 ```powershell
+grab setup                        # check + install yt-dlp / ffmpeg
 grab                              # platform menu → paste link → quality
 grab "https://youtu.be/XXXX"      # platform detected from the link
 grab -y "https://youtu.be/XXXX"   # no menus, best quality
@@ -89,6 +91,7 @@ ograb llama3.2:3b                 # install an Ollama model
 
 | Document | Contents |
 | --- | --- |
+| **[REQUIREMENTS.md](REQUIREMENTS.md)** | What is needed, what `grab setup` installs, manual commands, sizes |
 | **[COMMANDS.md](COMMANDS.md)** | Every command, config key, troubleshooting row and file path |
 | **[STRUCTURE.md](STRUCTURE.md)** | Project layout, what each file does, data flow, state files |
 
@@ -102,6 +105,7 @@ grab/
 ├─ install.ps1      Windows installer
 ├─ install.sh       macOS / Linux installer
 ├─ docs/preview.svg terminal preview used above
+├─ REQUIREMENTS.md  dependencies and grab setup
 ├─ COMMANDS.md      complete command reference
 └─ STRUCTURE.md     architecture and file map
 ```

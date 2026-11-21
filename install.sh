@@ -51,6 +51,10 @@ if [ -f "$OGRAB" ]; then
     make_launcher ograb "$OGRAB"
 fi
 
+echo
+echo "Checking yt-dlp and ffmpeg ..."
+"$PYTHON" "$ENTRY" setup --yes || true
+
 case ":$PATH:" in
     *":$APP_DIR:"*) ;;
     *)
