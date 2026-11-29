@@ -35,6 +35,10 @@ continues from the exact byte that was saved — never from zero.
   without touching your config or downloads.
 - **One instance** — a second download is refused instead of racing the same
   output file.
+- **Honest limits** — a playlist link uses its first video; a live stream warns
+  before recording. grab never pretends to download a whole playlist.
+- **`grab doctor`** — versions, tool paths, lock state and the last errors in
+  one screen, with no network calls. Paste it into a bug report.
 
 ## Requirements
 
@@ -103,6 +107,7 @@ grab "https://youtu.be/XXXX"      # platform detected from the link
 grab -y "https://youtu.be/XXXX"   # no menus, best quality
 grab list                         # downloads and progress
 grab resume                       # continue every unfinished download
+grab doctor                       # versions, paths and last errors
 ograb llama3.2:3b                 # install an Ollama model
 ```
 
@@ -122,10 +127,12 @@ grab/
 ├─ ograb.py         Ollama model downloader CLI
 ├─ grabcore/        shared engine and helpers
 ├─ tests/           unittest suite, no third-party runner
-├─ .github/         CI for Windows, macOS and Linux
+├─ .github/         CI + bug report template
 ├─ install.ps1      Windows installer
 ├─ install.sh       macOS / Linux installer
 ├─ docs/preview.svg terminal preview used above
+├─ CONTRIBUTING.md  dev setup, tests, style
+├─ SECURITY.md      private vulnerability reporting
 ├─ REQUIREMENTS.md  dependencies and grab setup
 ├─ COMMANDS.md      complete command reference
 └─ STRUCTURE.md     architecture and file map
@@ -133,6 +140,18 @@ grab/
 
 Which module does what, where downloads are stored, what a `.grabjson` file
 contains and how a download flows end to end: see **[STRUCTURE.md](STRUCTURE.md)**.
+
+## Contributing
+
+Bug reports and pull requests are welcome — see
+**[CONTRIBUTING.md](CONTRIBUTING.md)**. Report security issues privately via
+**[SECURITY.md](SECURITY.md)**.
+
+## Legal
+
+grab downloads publicly available media for personal use. Respect each site's
+terms of service and the copyright of the content you download. grab does not
+bypass DRM or paywalls. You are responsible for how you use it.
 
 ## License
 

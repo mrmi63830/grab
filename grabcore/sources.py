@@ -48,7 +48,15 @@ def ytdlp_bin() -> str:
 
 
 def fetch_info(url: str, cookies_from_browser: str | None = None) -> dict:
-    cmd = [ytdlp_bin(), "-J", "--no-warnings", "--no-playlist", "--no-progress"]
+    cmd = [
+        ytdlp_bin(),
+        "-J",
+        "--no-warnings",
+        "--no-playlist",
+        "--playlist-items",
+        "1",
+        "--no-progress",
+    ]
     if cookies_from_browser:
         cmd += ["--cookies-from-browser", cookies_from_browser]
     cmd.append(url)
@@ -67,6 +75,26 @@ def fetch_info(url: str, cookies_from_browser: str | None = None) -> dict:
         return json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
         raise YtdlpError("yt-dlp returned unreadable metadata") from exc
+
+
+def first_video(info: dict) -> tuple[dict, str | None]:
+    """Turn a playlist result into its first video.
+
+    grab downloads one video at a time, so a playlist link uses the first
+    entry. Returns (info, note); note is None for a normal video.
+    """
+    if info.get("_type") != "playlist":
+        return info, None
+    entries = [entry for entry in info.get("entries") or [] if entry]
+    if not entries:
+        raise YtdlpError("this playlist is empty or unavailable")
+    title = info.get("title") or "playlist"
+    count = info.get("playlist_count") or len(entries)
+    note = (
+        f"playlist detected: {title} ({count} videos) - grab downloads one "
+        "video at a time, using the first"
+    )
+    return entries[0], note
 
 
 def is_youtube(info: dict) -> bool:

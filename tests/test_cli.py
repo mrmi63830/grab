@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from grabcore import __version__
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -36,13 +38,20 @@ class CliTests(unittest.TestCase):
     def test_version(self) -> None:
         result = self.run_cli("--version")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("grab 1.0.0", result.stdout)
+        self.assertIn(f"grab {__version__}", result.stdout)
 
     def test_help_lists_update_command(self) -> None:
         result = self.run_cli("--help")
         self.assertEqual(result.returncode, 0)
         self.assertIn("grab update", result.stdout)
         self.assertIn("setup --refresh", result.stdout)
+        self.assertIn("grab doctor", result.stdout)
+
+    def test_doctor_runs_without_network(self) -> None:
+        result = self.run_cli("doctor")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("doctor", result.stdout)
+        self.assertIn("python", result.stdout)
 
     def test_invalid_config_is_rejected(self) -> None:
         result = self.run_cli("config", "set", "connections", "99")

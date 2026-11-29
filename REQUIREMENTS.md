@@ -34,8 +34,16 @@ It prints one line per tool and downloads only what is missing:
 - files land in `%LOCALAPPDATA%\grab\bin` (`~/grab/bin` on macOS / Linux);
 - every download uses the resumable chunk engine, so a dropped connection
   continues from the saved byte;
+- `yt-dlp` is checked against the `SHA2-256SUMS` file published with the same
+  release; a mismatch deletes the download and stops. `ffmpeg` is checked with
+  7-Zip's archive integrity test before extraction;
 - afterwards it runs `yt-dlp --version` and `ffmpeg -version` to prove the
   binaries work.
+
+On macOS and Linux `grab setup` installs `yt-dlp` but leaves `ffmpeg` to the
+package manager, printing the exact command (`brew install ffmpeg` or
+`sudo apt install ffmpeg`). It exits 0, because a missing ffmpeg still allows
+single-file downloads.
 
 `grab` searches that private folder before PATH, so the tools work immediately —
 even in a terminal that was opened before the install.
@@ -96,10 +104,14 @@ size while the video part, audio part and merged MP4 exist together.
 ## Verify
 
 ```powershell
+grab doctor       # versions, paths, lock state, last errors (no network)
 grab setup        # shows where each tool was found
 yt-dlp --version
 ffmpeg -version
 ```
+
+`grab doctor` is the fastest way to see what grab found and what failed. It is
+also the output the bug report template asks for.
 
 ## When a download is blocked
 

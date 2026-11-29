@@ -16,6 +16,7 @@ grab/
 ├─ ograb.py             Ollama model downloader CLI
 ├─ grabcore/            shared library used by both CLIs
 │  ├─ __init__.py       version string
+│  ├─ doctor.py         `grab doctor` - local diagnostics, no network
 │  ├─ engine.py         segmented downloader + resume engine
 │  ├─ lock.py           single-instance lock (one download at a time)
 │  ├─ setup.py          requirement check + yt-dlp / ffmpeg install/update
@@ -23,11 +24,14 @@ grab/
 │  ├─ state.py          download history + per-chunk state helpers
 │  ├─ ui.py             colors, arrow-key menus, single-line progress
 │  └─ util.py           config, default paths, size formatting, console setup
-├─ tests/               stdlib unittest suite (engine, state, lock, setup, CLI)
+├─ tests/               stdlib unittest suite (engine, state, lock, setup, sources, doctor, CLI)
 ├─ .github/workflows/   CI: Windows + macOS + Linux, Python 3.10 and 3.13
+├─ .github/ISSUE_TEMPLATE/  bug report form + security contact link
 ├─ install.ps1          Windows installer (PowerShell)
 ├─ install.sh           macOS / Linux installer (POSIX sh)
 ├─ docs/preview.svg     terminal preview used in the README
+├─ CONTRIBUTING.md      dev setup, tests, style, PR rules
+├─ SECURITY.md          private vulnerability reporting and scope
 ├─ LICENSE              MIT license
 ├─ README.md            overview, install, quick start
 ├─ REQUIREMENTS.md      dependencies, grab setup, manual install
@@ -42,7 +46,7 @@ grab/
 The video CLI. It owns everything the user sees:
 
 - parses `grab`, `grab <url>`, `grab setup`, `grab update`, `grab list`,
-  `grab resume`, `grab config`;
+  `grab resume`, `grab config`, `grab doctor`;
 - takes the single-instance lock before anything that downloads or installs
   tools, so two terminals cannot race the same file;
 - before a download, checks `yt-dlp` / `ffmpeg` and offers to install what is
@@ -77,6 +81,7 @@ The Ollama CLI. It talks to the Ollama registry instead of yt-dlp:
 | Module | Responsibility | Change it when... |
 | --- | --- | --- |
 | `grabcore/engine.py` | Splits a stream into chunks, runs worker threads, persists offsets, retries failures, falls back to single stream, verifies the final size | transfer, retry or resume logic changes |
+| `grabcore/doctor.py` | Collects version, tool paths, config, lock and last errors for `grab doctor`; never touches the network | diagnostics output changes |
 | `grabcore/setup.py` | Checks Python / yt-dlp / ffmpeg, installs missing tools into `%LOCALAPPDATA%\grab\bin`, swaps updated binaries atomically, extracts ffmpeg | a download URL or install step changes |
 | `grabcore/lock.py` | One PID lock for `grab` and `ograb`; a stale lock from a crashed process is taken over | the concurrency rule changes |
 | `grabcore/sources.py` | Maps hosts to platform names, reads `yt-dlp -J` metadata, builds quality choices, lists subtitles, runs yt-dlp for streaming manifests | a new site or quality rule is needed |
@@ -95,8 +100,9 @@ python -m unittest discover -s tests -v
 The engine tests start a local HTTP server and cover chunk-level resume, a retry
 that must continue from the saved offset, and the no-range single-stream
 fallback. The rest cover state files, the single-instance lock, setup/update
-swapping and CLI behaviour. CI runs the same command on Windows, macOS and
-Linux with Python 3.10 and 3.13.
+swapping and checksum checks, the playlist-to-first-video rule, `grab doctor`
+and CLI behaviour. CI runs the same command on Windows, macOS and Linux with
+Python 3.10 and 3.13.
 
 ## How the engine works
 
@@ -188,7 +194,9 @@ the last error. `ograb list` uses it to show partial models.
 1. Detect the platform from the host name.
 2. Check requirements: if `yt-dlp` or `ffmpeg` is missing, offer `grab setup`
    (`-y` installs without asking).
-3. Ask `yt-dlp` for metadata (title, formats, sizes, subtitles, cookies).
+3. Ask `yt-dlp` for metadata (title, formats, sizes, subtitles, cookies). A
+   playlist link returns its first video, with a warning; a live stream warns
+   before recording, and an upcoming stream is refused.
 4. Build the quality list. YouTube shows the arrow-key menu; other sites take
    the best video + audio automatically.
 5. Check history for the same URL.
@@ -218,6 +226,7 @@ the last error. `ograb list` uses it to show partial models.
 | Change chunk size, retries or backoff | `grabcore/engine.py` |
 | Change default connections, retries or save folder | `grabcore/util.py` → `DEFAULT_CONFIG` |
 | Change dependency download URLs or install steps | `grabcore/setup.py` |
+| Change what `grab doctor` reports | `grabcore/doctor.py` |
 | Add a new `grab` subcommand | `grab.py` → `main()` |
 | Change colors, menus or the progress line | `grabcore/ui.py` |
 | Change Ollama registry hosts or manifest layout | `ograb.py` |
@@ -234,6 +243,11 @@ the last error. `ograb list` uses it to show partial models.
   by a crashed process is detected and reused instead of blocking forever.
 - **Updates are atomic.** A new `yt-dlp` is downloaded beside the old one and
   swapped only after it runs; an interrupted update keeps the working copy.
+- **Downloads are verified.** `yt-dlp` is checked against the SHA-256 in its
+  release's `SHA2-256SUMS` before it is installed; ffmpeg passes 7-Zip's
+  archive test before extraction. A bad download never replaces a good tool.
+- **One video at a time.** A playlist link is reduced to its first entry with a
+  visible warning; live streams are announced, upcoming ones refused.
 - **No silent restarts.** A download only starts from zero when there is no
   state file; otherwise it continues from the saved offsets.
 - **Two manifest layouts.** Ollama versions differ in where they look for

@@ -32,6 +32,7 @@ from grabcore.sources import (
     build_youtube_choices,
     detect_platform,
     fetch_info,
+    first_video,
     guess_title,
     has_subtitles,
     is_youtube,
@@ -550,6 +551,23 @@ def flow_interactive(url: str, auto_best: bool = False) -> None:
     print(color(f"\n  fetching info  ({platform}) ...", DIM))
     info = fetch_info_auto(url, cfg)
 
+    info, playlist_note = first_video(info)
+    if playlist_note:
+        print(color(f"  {playlist_note}", YELLOW))
+        if not info.get("formats"):
+            target = info.get("webpage_url") or info.get("url")
+            if not target:
+                die("could not read the first video in this playlist")
+            info = fetch_info_auto(target, cfg)
+            info, nested_note = first_video(info)
+            if nested_note:
+                die("nested playlists are not supported")
+
+    if info.get("live_status") == "is_upcoming":
+        die("this live stream has not started yet - try again after it begins")
+    if info.get("is_live") or info.get("live_status") == "is_live":
+        print(color("  live stream: recording until you press Ctrl+C", YELLOW))
+
     have_ffmpeg = bool(ffmpeg_bin())
     if is_youtube(info):
         choices = build_youtube_choices(info)
@@ -721,6 +739,7 @@ def usage() -> None:
     grab setup                check and install yt-dlp + ffmpeg
     grab setup --refresh      update yt-dlp while checking tools
     grab update [target]      update yt-dlp (default), ffmpeg, or all
+    grab doctor               show versions, paths and last errors
     grab list                 show downloads
     grab resume [id]          continue an incomplete download
     grab config               show settings
@@ -737,7 +756,12 @@ def usage() -> None:
 
 def ensure_requirements(assume_yes: bool = False) -> None:
     """Offer to install missing yt-dlp / ffmpeg before a download starts."""
-    from grabcore.setup import missing_tools, python_ok, run_setup
+    from grabcore.setup import (
+        can_install_ffmpeg,
+        missing_tools,
+        python_ok,
+        run_setup,
+    )
 
     if not python_ok():
         die(
@@ -745,13 +769,25 @@ def ensure_requirements(assume_yes: bool = False) -> None:
             "  https://www.python.org/downloads/"
         )
     missing = missing_tools()
-    if not missing:
+    installable = [
+        name for name in missing if name != "ffmpeg" or can_install_ffmpeg()
+    ]
+    manual = [name for name in missing if name not in installable]
+    if manual and not installable:
+        print(
+            color(
+                "  ffmpeg not found: single-file quality only (merge needs ffmpeg)",
+                YELLOW,
+            )
+        )
+        return
+    if not installable:
         return
     if not assume_yes:
         if not sys.stdin.isatty():
             print(color("  run: grab setup   (installs the missing tools)", YELLOW))
             return
-        answer = ask(f"download {', '.join(missing)} now? [Y/n]")
+        answer = ask(f"download {', '.join(installable)} now? [Y/n]")
         if answer.lower() in ("n", "no"):
             return
     run_setup(assume_yes=True)
@@ -795,6 +831,11 @@ def main(argv: list[str]) -> None:
         sys.exit(run_update(argv[1] if len(argv) > 1 else "yt-dlp"))
     if cmd == "list":
         cmd_list()
+        return
+    if cmd == "doctor":
+        from grabcore.doctor import run_doctor
+
+        run_doctor()
         return
     if cmd == "resume":
         guard_single_instance()

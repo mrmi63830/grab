@@ -6,12 +6,16 @@ byte that was already saved instead of starting over.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
 import sys
+import time
+import urllib.request
 from pathlib import Path
 
+from . import state as state_store
 from .engine import DownloadError, SegmentedDownloader
 from .ui import BOLD, CYAN, DIM, GREEN, RED, YELLOW, color
 from .util import APP_DIR, tool_path
@@ -21,6 +25,9 @@ YTDLP_URL = (
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
     if os.name == "nt"
     else "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
+)
+YTDLP_SUMS_URL = (
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS"
 )
 FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.7z"
 SEVENZIP_URL = "https://www.7-zip.org/a/7zr.exe"
@@ -105,6 +112,50 @@ def _swap(src: Path, dst: Path) -> None:
     os.replace(tmp, dst)
 
 
+def can_install_ffmpeg() -> bool:
+    """Only Windows has an automatic ffmpeg build; elsewhere use the package manager."""
+    return os.name == "nt"
+
+
+def _sha256(path: Path, block: int = 1024 * 1024) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fp:
+        while True:
+            data = fp.read(block)
+            if not data:
+                break
+            digest.update(data)
+    return digest.hexdigest()
+
+
+def _fetch_text(url: str) -> str:
+    last: Exception | None = None
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "grab-setup"}
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return resp.read().decode("utf-8", "replace")
+        except Exception as exc:  # noqa: BLE001 - network errors are expected
+            last = exc
+            if attempt == 0:
+                time.sleep(1)
+    raise SetupError(f"could not download {url}: {last}") from last
+
+
+def _expected_sha256(sums: str, filename: str) -> str | None:
+    """Find filename in a yt-dlp SHA2-256SUMS file."""
+    for line in sums.splitlines():
+        parts = line.split()
+        if len(parts) < 2 or parts[-1].lstrip("*") != filename:
+            continue
+        digest = parts[0].strip().lower()
+        if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+            return digest
+    return None
+
+
 def install_ytdlp(force: bool = False) -> str:
     dest = _bin_dir() / ("yt-dlp.exe" if os.name == "nt" else "yt-dlp")
     tmp = dest.with_name(dest.name + ".new")
@@ -118,12 +169,26 @@ def install_ytdlp(force: bool = False) -> str:
         except SetupError:
             old = ""
 
+    # verify against the checksum published with the same release
+    sums = _fetch_text(YTDLP_SUMS_URL)
+    expected = _expected_sha256(sums, dest.name)
+    if not expected:
+        raise SetupError(f"no SHA-256 entry for {dest.name} in SHA2-256SUMS")
+
     # download beside the old binary, then swap - an interrupted update keeps
     # the working copy instead of leaving a half-written exe in its place.
     try:
         _download(YTDLP_URL, tmp, "yt-dlp")
         if os.name != "nt":
             tmp.chmod(0o755)
+        actual = _sha256(tmp)
+        if actual != expected:
+            tmp.unlink(missing_ok=True)
+            state_store.drop_state(tmp)
+            raise SetupError(
+                "yt-dlp checksum mismatch - the corrupted download was removed\n"
+                "  run the same command again"
+            )
         _verify(tmp, ["--version"], "yt-dlp")
     except DownloadError as exc:
         raise SetupError(f"yt-dlp download failed: {exc}") from exc
@@ -143,7 +208,7 @@ def install_ytdlp(force: bool = False) -> str:
 
 
 def install_ffmpeg(force: bool = False) -> str:
-    if os.name != "nt":
+    if not can_install_ffmpeg():
         raise SetupError(
             "automatic ffmpeg install is Windows-only\n"
             "  macOS: brew install ffmpeg\n"
@@ -176,6 +241,17 @@ def install_ffmpeg(force: bool = False) -> str:
         print(color("  ffmpeg archive already complete", DIM))
     else:
         _download(FFMPEG_URL, archive, "ffmpeg")
+        test = subprocess.run(
+            [str(sevenzip), "t", str(archive)],
+            capture_output=True,
+        )
+        if test.returncode != 0:
+            archive.unlink(missing_ok=True)
+            state_store.drop_state(archive)
+            raise SetupError(
+                "ffmpeg archive failed its integrity test - the bad file was removed\n"
+                "  run `grab setup` again"
+            )
 
     print(color("  extracting ffmpeg ...", DIM))
     proc = subprocess.run(
@@ -244,8 +320,25 @@ def run_setup(assume_yes: bool = False, refresh: bool = False) -> int:
         tools = check_tools()
 
     missing = [name for name, where in tools.items() if not where]
-    if not missing:
-        print(color("\n  all set - grab is ready.", GREEN))
+    installable = [
+        name for name in missing if name != "ffmpeg" or can_install_ffmpeg()
+    ]
+    manual = [name for name in missing if name not in installable]
+
+    if manual:
+        print(color("\n  ffmpeg is not installed. Install it with:", YELLOW))
+        print("    macOS: brew install ffmpeg")
+        print("    Linux: sudo apt install ffmpeg")
+        print(
+            color(
+                "  without ffmpeg: single-file quality only (usually 360p/720p)",
+                DIM,
+            )
+        )
+
+    if not installable:
+        if not manual:
+            print(color("\n  all set - grab is ready.", GREEN))
         return 0
 
     if not assume_yes:
@@ -253,15 +346,15 @@ def run_setup(assume_yes: bool = False, refresh: bool = False) -> int:
             print(color("\n  run: grab setup --yes", YELLOW))
             return 1
         answer = input(
-            color(f"\n  download {', '.join(missing)} now? [Y/n] ", CYAN)
+            color(f"\n  download {', '.join(installable)} now? [Y/n] ", CYAN)
         ).strip().lower()
         if answer in ("n", "no"):
             return 1
 
     try:
-        if "yt-dlp" in missing:
+        if "yt-dlp" in installable:
             install_ytdlp()
-        if "ffmpeg" in missing:
+        if "ffmpeg" in installable:
             install_ffmpeg()
     except (SetupError, DownloadError) as exc:
         print(color(f"\n  error: {exc}", RED))
@@ -279,7 +372,15 @@ def run_setup(assume_yes: bool = False, refresh: bool = False) -> int:
         where = final.get(name)
         if where:
             print(f"    {name:<8} " + color(where, GREEN))
-    print(color("\n  all set - grab is ready.", GREEN))
+    if manual:
+        print(
+            color(
+                "\n  yt-dlp is ready; ffmpeg is still missing (see above).",
+                YELLOW,
+            )
+        )
+    else:
+        print(color("\n  all set - grab is ready.", GREEN))
     return 0
 
 
@@ -296,7 +397,7 @@ def run_update(what: str = "yt-dlp") -> int:
         if what in ("yt-dlp", "all"):
             install_ytdlp(force=True)
         if what in ("ffmpeg", "all"):
-            if os.name != "nt":
+            if not can_install_ffmpeg():
                 print(color("  ffmpeg is managed by your package manager:", YELLOW))
                 print("    macOS: brew upgrade ffmpeg")
                 print("    Linux: sudo apt update && sudo apt install --only-upgrade ffmpeg")

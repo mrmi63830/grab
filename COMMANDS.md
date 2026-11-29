@@ -109,6 +109,7 @@ grab config set cookies_from_browser chrome
 ```powershell
 grab --help
 grab --version
+grab doctor       # versions, tool paths, lock state, last errors
 ```
 
 ---
@@ -135,6 +136,18 @@ grab setup --refresh # update yt-dlp while checking every requirement
 An interrupted update keeps the old working binary; run the same command again
 to resume. On macOS/Linux, `grab update ffmpeg` prints the package-manager
 command instead.
+
+`yt-dlp` is checked against the SHA-256 published in the same release before it
+replaces the working copy. A mismatch deletes the bad download and stops.
+
+**Doctor** — one screen with versions, tool paths, config, lock state and the
+last errors. It makes no network calls:
+
+```powershell
+grab doctor
+```
+
+Paste its output into a bug report; the issue template asks for it.
 
 Then install the global commands.
 
@@ -165,10 +178,14 @@ platforms use their package manager. Details: [REQUIREMENTS.md](REQUIREMENTS.md)
 | --- | --- |
 | YouTube (videos / shorts) | Arrow-key menu — 720p / 480p / 360p / audio / subtitles, with sizes |
 | Instagram, X, Threads, Facebook, TikTok, other | Highest quality, no questions asked |
+| Playlist link | First video only — grab downloads one video at a time |
+| Live stream | Warns, then records until Ctrl+C; upcoming streams are refused |
 
 - **Ctrl+C** stops the download and saves progress.
 - **Subtitles** (`en`, `ur`, `hi`) are saved as `.srt` when available.
 - Video and audio are downloaded separately and merged into **MP4**.
+- A pure playlist is fetched with `--playlist-items 1`; if the first entry has
+  no formats yet, grab fetches that one video before asking for quality.
 
 ---
 
@@ -205,6 +222,8 @@ that removes the saved progress.
 | `ffmpeg not found` | Only single-file quality is offered until you install it (needed for 1080p video + audio merge) |
 | Stream URL expired | Run `grab resume` — it fetches fresh URLs and continues from the saved bytes |
 | Wrong quality downloaded | Run `grab <link>` and pick again; choose "Download again" if asked |
+| `checksum mismatch` during setup/update | The corrupted download is removed automatically; run the same command again |
+| Playlist link downloaded one video | Expected — grab handles one video at a time; open the video you want |
 
 ---
 

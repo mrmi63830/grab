@@ -1,0 +1,84 @@
+name: Bug report
+description: Something does not work as expected
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Run `grab doctor` and paste the output below.
+        It contains versions and paths, and makes no network calls.
+
+  - type: input
+    id: version
+    attributes:
+      label: grab version
+      description: Output of `grab --version`
+      placeholder: grab 1.1.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      placeholder: "3.12.10"
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and link
+      description: The exact command you ran. Remove private links if needed.
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+      description: Paste the error or the last lines of output.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: grab doctor output
+      description: Output of `grab doctor`.
+      render: text
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I ran `grab update` and the problem remains.
+          required: true
+        - label: I searched existing issues.
+          required: true
