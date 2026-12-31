@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import string
 import sys
 import time
 from pathlib import Path
@@ -18,7 +19,12 @@ DEFAULT_CONFIG = {
     "connections": 16,
     "retries": 6,
     "cookies_from_browser": None,
+    "proxy": None,
+    "filename": "{title}",
+    "check_updates": True,
 }
+
+FILENAME_FIELDS = ("title", "id", "platform", "uploader", "date", "height")
 
 
 def app_dir() -> Path:
@@ -98,6 +104,51 @@ def sanitize(name: str, limit: int = 120) -> str:
     if not name:
         name = "video"
     return name[:limit].rstrip(". ")
+
+
+def validate_filename_template(template: str) -> None:
+    """Raise ValueError if the template has unknown or malformed fields."""
+    if not isinstance(template, str) or not template.strip():
+        raise ValueError("filename template cannot be empty")
+    try:
+        parsed = list(string.Formatter().parse(template))
+    except ValueError as exc:
+        raise ValueError(f"bad filename template: {exc}") from exc
+    for _, field, _, _ in parsed:
+        if field is None:
+            continue
+        root = field.split(".", 1)[0].split("[", 1)[0]
+        if root not in FILENAME_FIELDS:
+            allowed = ", ".join("{" + name + "}" for name in FILENAME_FIELDS)
+            raise ValueError(
+                f"unknown placeholder {{{field}}} - use: {allowed}"
+            )
+
+
+def render_filename(template: str, info: dict, platform: str = "") -> str:
+    """Build an output name (no extension) from the config template."""
+    title = str(info.get("title") or info.get("fulltitle") or info.get("id") or "video")
+    upload_date = str(info.get("upload_date") or "")
+    if len(upload_date) == 8 and upload_date.isdigit():
+        date = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
+    else:
+        date = time.strftime("%Y-%m-%d")
+    values = {
+        "title": title,
+        "id": str(info.get("id") or ""),
+        "platform": platform or "",
+        "uploader": str(
+            info.get("uploader") or info.get("channel") or info.get("uploader_id") or ""
+        ),
+        "date": date,
+        "height": str(info.get("height") or ""),
+    }
+    try:
+        validate_filename_template(template)
+        name = template.format(**values)
+    except (ValueError, KeyError, IndexError):
+        name = title
+    return sanitize(name)
 
 
 def unique_path(path: Path) -> Path:

@@ -1,6 +1,7 @@
 """grab doctor - local diagnostics for bug reports. No network calls."""
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -92,8 +93,11 @@ def collect() -> dict:
     }
 
 
-def run_doctor() -> None:
+def run_doctor(json_mode: bool = False) -> None:
     data = collect()
+    if json_mode:
+        print(json.dumps(data, indent=2, default=str))
+        return
     print(color(f"\n  grab {data['version']}  doctor", BOLD))
     print(f"  {'os':<9}{data['os']}")
     print(f"  {'python':<9}{data['python']}")

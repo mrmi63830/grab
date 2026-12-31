@@ -23,8 +23,9 @@ grab/
 │  ├─ sources.py        platform detection, yt-dlp, quality choices
 │  ├─ state.py          download history + per-chunk state helpers
 │  ├─ ui.py             colors, arrow-key menus, single-line progress
-│  └─ util.py           config, default paths, size formatting, console setup
-├─ tests/               stdlib unittest suite (engine, state, lock, setup, sources, doctor, CLI)
+│  ├─ updatecheck.py    weekly startup hint for a newer yt-dlp
+│  └─ util.py           config, default paths, size formatting, filename templates
+├─ tests/               stdlib unittest suite
 ├─ .github/workflows/   CI: Windows + macOS + Linux, Python 3.10 and 3.13
 ├─ .github/ISSUE_TEMPLATE/  bug report form + security contact link
 ├─ install.ps1          Windows installer (PowerShell)
@@ -46,11 +47,13 @@ grab/
 The video CLI. It owns everything the user sees:
 
 - parses `grab`, `grab <url>`, `grab setup`, `grab update`, `grab list`,
-  `grab resume`, `grab config`, `grab doctor`;
+  `grab resume`, `grab config`, `grab doctor`, plus `--proxy URL`, `--json`
+  and `--playlist` anywhere on the command line;
 - takes the single-instance lock before anything that downloads or installs
   tools, so two terminals cannot race the same file;
 - before a download, checks `yt-dlp` / `ffmpeg` and offers to install what is
   missing (`grab setup`, or automatic with `-y`);
+- prints a one-line update hint at startup from the weekly-cached check;
 - shows the platform menu and asks for a link;
 - fetches metadata through `grabcore.sources`;
 - builds the YouTube quality menu (720p / 480p / 360p / audio / subtitles) or
@@ -60,20 +63,28 @@ The video CLI. It owns everything the user sees:
 - runs `preflight()` before downloading: `yt-dlp` must exist, and `ffmpeg`
   must exist when video and audio have to be merged;
 - downloads each stream through `grabcore.engine`;
-- names the output file, merges video + audio with ffmpeg, saves subtitles;
+- renders the output name from the configured `filename` template, merges
+  video + audio with ffmpeg, saves subtitles;
+- in playlist mode (`--playlist` or "Download all videos"), lists the playlist
+  flat, then repeats the single-video flow per entry at best quality, skipping
+  finished videos, resuming partial ones and collecting failures;
+- emits JSON instead of human text for `--json` on `list`, `doctor` and downloads (human logs redirected to stderr, one document on stdout);
 - writes the final status and path to history.
 
 ### `ograb.py`
 
 The Ollama CLI. It talks to the Ollama registry instead of yt-dlp:
 
-- parses `ograb`, `ograb <model>[:tag]`, `ograb list`, `ograb resume`;
+- parses `ograb`, `ograb <model>[:tag]`, `ograb list`, `ograb resume`,
+  `ograb rm <model>[:tag]`, plus `--proxy URL` and `--json` (for `list`);
 - fetches the manifest from `registry.ollama.ai`, falling back to
   `ollama.com`;
 - downloads every blob (config + layers) with the shared engine;
 - verifies each blob against its SHA-256 digest;
 - writes the manifest to both layouts Ollama uses
   (`manifests/registry.ollama.ai/...` and `manifests-v2/ollama.com/...`);
+- `ograb rm` deletes the model's manifests in both layouts, scans every
+  remaining manifest and deletes only blobs no other model references;
 - records progress in `%LOCALAPPDATA%\grab\ollama\`.
 
 ## Shared library
@@ -87,7 +98,8 @@ The Ollama CLI. It talks to the Ollama registry instead of yt-dlp:
 | `grabcore/sources.py` | Maps hosts to platform names, reads `yt-dlp -J` metadata, builds quality choices, lists subtitles, runs yt-dlp for streaming manifests | a new site or quality rule is needed |
 | `grabcore/state.py` | Loads/saves `history.json` (last 300 entries) and `<file>.grabjson` chunk maps | the state format changes |
 | `grabcore/ui.py` | ANSI colors, the `msvcrt` arrow-key selector, the single-line progress bar | output or menus look different |
-| `grabcore/util.py` | Config defaults, `%LOCALAPPDATA%\grab` paths, `human_size`, filename sanitising, Windows ANSI setup | defaults or platform paths change |
+| `grabcore/updatecheck.py` | Weekly-cached "newer yt-dlp available" check; never raises, never installs | the update hint or its interval changes |
+| `grabcore/util.py` | Config defaults, `%LOCALAPPDATA%\grab` paths, `human_size`, filename sanitising and template rendering, Windows ANSI setup | defaults, template fields or platform paths change |
 
 ## Tests
 
@@ -98,11 +110,12 @@ python -m unittest discover -s tests -v
 ```
 
 The engine tests start a local HTTP server and cover chunk-level resume, a retry
-that must continue from the saved offset, and the no-range single-stream
-fallback. The rest cover state files, the single-instance lock, setup/update
-swapping and checksum checks, the playlist-to-first-video rule, `grab doctor`
-and CLI behaviour. CI runs the same command on Windows, macOS and Linux with
-Python 3.10 and 3.13.
+that must continue from the saved offset, the no-range single-stream fallback
+and a download through a proxy. The rest cover state files, the single-instance
+lock, setup/update swapping and checksum checks, the playlist helpers and
+per-entry error handling, filename templates, the update-check cache, `ograb rm`
+keeping shared blobs, `grab doctor` and CLI behaviour. CI runs the same command
+on Windows, macOS and Linux with Python 3.10 and 3.13.
 
 ## How the engine works
 
@@ -173,6 +186,12 @@ with the right size is not treated as finished.
 The `ograb` work record: status, registry host, blob list (digest + size) and
 the last error. `ograb list` uses it to show partial models.
 
+### `%LOCALAPPDATA%\grab\update-check.json`
+
+The weekly yt-dlp version cache: `{"checked": <unix time>, "latest": "<version>"}`.
+One GitHub request per 7 days; an offline failure updates `checked` too, so the
+next start does not wait again.
+
 ## Runtime data
 
 | What | Where | Safe to delete? |
@@ -180,6 +199,7 @@ the last error. `ograb list` uses it to show partial models.
 | Downloaded videos | `C:\Users\<you>\Documents\Download vids` | yes |
 | In-progress video parts | `<dest>\.grab-tmp\<id>\` | no — loses resume data |
 | Config + history | `%LOCALAPPDATA%\grab\` | yes — resets settings/history |
+| Update-check cache | `%LOCALAPPDATA%\grab\update-check.json` | yes — next start re-checks |
 | Single-instance lock | `%LOCALAPPDATA%\grab\grab.lock` | yes — only when no download is running |
 | Downloaded tools (`grab setup`) | `%LOCALAPPDATA%\grab\bin\` | yes — run `grab setup` to restore |
 | Chunk progress | `<file>.grabjson` | no — loses resume data |
@@ -195,10 +215,12 @@ the last error. `ograb list` uses it to show partial models.
 2. Check requirements: if `yt-dlp` or `ffmpeg` is missing, offer `grab setup`
    (`-y` installs without asking).
 3. Ask `yt-dlp` for metadata (title, formats, sizes, subtitles, cookies). A
-   playlist link returns its first video, with a warning; a live stream warns
-   before recording, and an upcoming stream is refused.
+   playlist link asks: first video, all videos, or cancel; without a TTY or
+   with `-y` it takes the first video, and `--playlist` always takes all. A
+   live stream warns before recording, and an upcoming stream is refused.
 4. Build the quality list. YouTube shows the arrow-key menu; other sites take
-   the best video + audio automatically.
+   the best video + audio automatically. With `--json` nothing waits for
+   input: pair it with `-y` to pick the best quality.
 5. Check history for the same URL.
 6. Run preflight: `yt-dlp` must exist. If `ffmpeg` is missing, merge-only
    choices are hidden and only single-file formats are offered, so a download
@@ -207,6 +229,11 @@ the last error. `ograb list` uses it to show partial models.
 8. Merge video + audio into one MP4 with ffmpeg (or move a single stream).
 9. Save subtitles if `en`, `ur` or `hi` exist.
 10. Move the result to the destination folder and update history.
+
+In playlist mode, steps 2–4 for each entry become: skip if history has a done
+file for that URL, fetch info for the entry, choose the best format, run the
+same download path; any `YtdlpError` / `DownloadError` is recorded and the next
+entry starts. The summary lists every failed entry with its error.
 
 ### `ograb <model>`
 
@@ -224,7 +251,10 @@ the last error. `ograb list` uses it to show partial models.
 | Support a new site's host name | `grabcore/sources.py` → `PLATFORMS` |
 | Change quality options or size labels | `grabcore/sources.py` → `build_youtube_choices` |
 | Change chunk size, retries or backoff | `grabcore/engine.py` |
+| Change proxy handling in the engine | `grabcore/engine.py` → `build_opener` |
 | Change default connections, retries or save folder | `grabcore/util.py` → `DEFAULT_CONFIG` |
+| Change filename template fields (or default template) | `grabcore/util.py` → `FILENAME_FIELDS` / `DEFAULT_CONFIG` |
+| Change the update hint interval or endpoint | `grabcore/updatecheck.py` |
 | Change dependency download URLs or install steps | `grabcore/setup.py` |
 | Change what `grab doctor` reports | `grabcore/doctor.py` |
 | Add a new `grab` subcommand | `grab.py` → `main()` |
@@ -246,8 +276,12 @@ the last error. `ograb list` uses it to show partial models.
 - **Downloads are verified.** `yt-dlp` is checked against the SHA-256 in its
   release's `SHA2-256SUMS` before it is installed; ffmpeg passes 7-Zip's
   archive test before extraction. A bad download never replaces a good tool.
-- **One video at a time.** A playlist link is reduced to its first entry with a
-  visible warning; live streams are announced, upcoming ones refused.
+- **Playlists are sequential.** A playlist link is reduced to its first entry
+  in single-video mode; `--playlist` (or the menu's "Download all videos")
+  downloads one video at a time at best quality and keeps going past failures.
+  Live streams are announced, upcoming ones refused.
+- **Hints never block.** The weekly update check has a short timeout, is
+  cached, and failures are silent; it never installs anything.
 - **No silent restarts.** A download only starts from zero when there is no
   state file; otherwise it continues from the saved offsets.
 - **Two manifest layouts.** Ollama versions differ in where they look for

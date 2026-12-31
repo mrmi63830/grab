@@ -26,9 +26,10 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from grabcore import __version__, ui
-from grabcore.engine import DownloadError, SegmentedDownloader
+from grabcore.engine import DownloadError, SegmentedDownloader, build_opener
 from grabcore.ui import BOLD, CYAN, DIM, GREEN, GREY, Progress, RED, YELLOW, color
 from grabcore.util import (
+    APP_DIR,
     human_size,
     load_config,
     setup_console,
@@ -37,7 +38,7 @@ from grabcore.util import (
 APP = "ograb"
 REGISTRIES = ["https://registry.ollama.ai", "https://ollama.com"]
 ACCEPT = "application/vnd.docker.distribution.manifest.v2+json"
-WORK_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "grab" / "ollama"
+WORK_DIR = APP_DIR / "ollama"
 
 # curated shortlist shown in the menu
 CURATED = [
@@ -60,11 +61,16 @@ MORE = [
 # --------------------------------------------------------------------------
 # registry helpers
 # --------------------------------------------------------------------------
-def http_get(url: str, headers: dict | None = None, timeout: int = 30) -> bytes:
+def http_get(
+    url: str,
+    headers: dict | None = None,
+    timeout: int = 30,
+    proxy: str | None = None,
+) -> bytes:
     import urllib.request
 
     req = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with build_opener(proxy).open(req, timeout=timeout) as resp:
         return resp.read()
 
 
@@ -91,13 +97,16 @@ def split_model(ref: str) -> tuple[str, str]:
     return name, tag
 
 
-def fetch_manifest(name: str, tag: str) -> tuple[str, dict]:
+def fetch_manifest(
+    name: str, tag: str, proxy: str | None = None
+) -> tuple[str, dict]:
     last = None
     for host in REGISTRIES:
         try:
             raw = http_get(
                 f"{host}/v2/{name}/manifests/{tag}",
                 {"Accept": ACCEPT, "User-Agent": "ograb/1.0"},
+                proxy=proxy,
             )
             return host, json.loads(raw)
         except Exception as exc:  # noqa: BLE001
@@ -164,13 +173,40 @@ def installed_models() -> list[str]:
     return sorted(set(out))
 
 
+def manifest_paths(name: str, tag: str) -> list[Path]:
+    models = ollama_models_dir()
+    return [
+        models / "manifests" / "registry.ollama.ai" / name / tag,
+        models / "manifests-v2" / "ollama.com" / name / tag,
+    ]
+
+
+def manifest_digests(data: dict) -> set[str]:
+    digests: set[str] = set()
+    config = data.get("config") or {}
+    if config.get("digest"):
+        digests.add(str(config["digest"]))
+    for layer in data.get("layers") or []:
+        if layer.get("digest"):
+            digests.add(str(layer["digest"]))
+    return digests
+
+
+def all_manifest_files():
+    models = ollama_models_dir()
+    for root in (
+        models / "manifests" / "registry.ollama.ai",
+        models / "manifests-v2" / "ollama.com",
+    ):
+        if root.exists():
+            for path in root.rglob("*"):
+                if path.is_file():
+                    yield path
+
+
 def manifest_size(name: str, tag: str) -> int:
     """Total bytes of every blob listed in an installed model's manifest."""
-    models = ollama_models_dir()
-    for target in (
-        models / "manifests-v2" / "ollama.com" / name / tag,
-        models / "manifests" / "registry.ollama.ai" / name / tag,
-    ):
+    for target in manifest_paths(name, tag):
         if not target.exists():
             continue
         try:
@@ -207,7 +243,7 @@ def save_work(name: str, tag: str, data: dict) -> None:
 # install
 # --------------------------------------------------------------------------
 def install(name: str, tag: str, cfg: dict, record: dict | None = None) -> None:
-    host, manifest = fetch_manifest(name, tag)
+    host, manifest = fetch_manifest(name, tag, cfg.get("proxy"))
     blobs = []
     if manifest.get("config"):
         blobs.append(manifest["config"])
@@ -281,6 +317,7 @@ def install(name: str, tag: str, cfg: dict, record: dict | None = None) -> None:
                 connections=cfg["connections"],
                 retries=cfg["retries"],
                 progress=prog,
+                proxy=cfg.get("proxy"),
             )
             dl.run()
 
@@ -351,8 +388,8 @@ def model_label(ref: str, size: str, note: str) -> str:
     return f"{ref:<22} {size:<10} {note}"
 
 
-def menu() -> None:
-    cfg = load_config()
+def menu(cfg: dict | None = None) -> None:
+    cfg = cfg or load_config()
     check_ollama()
     options = [model_label(*m) for m in CURATED]
     options.append("More models...")
@@ -381,7 +418,7 @@ def menu() -> None:
     install(name, tag, cfg)
 
 
-def cmd_list() -> None:
+def cmd_list(json_mode: bool = False) -> None:
     models = installed_models()
     partial = []
     if WORK_DIR.exists():
@@ -392,6 +429,32 @@ def cmd_list() -> None:
                 continue
             if data.get("status") != "done":
                 partial.append(data)
+
+    if json_mode:
+        installed = []
+        for m in models:
+            name, tag = split_model(m)
+            wf = load_work(name, tag)
+            if wf:
+                total = sum(int(b.get("size") or 0) for b in wf.get("blobs") or [])
+            else:
+                total = manifest_size(name, tag)
+            installed.append({"name": m, "size": total})
+        partial_out = []
+        for p in partial:
+            blobs = p.get("blobs") or []
+            done = bytes_on_disk(ollama_models_dir() / "blobs", blobs)
+            total = sum(int(b.get("size") or 0) for b in blobs)
+            partial_out.append(
+                {
+                    "name": p["name"].replace("library/", "") + ":" + p["tag"],
+                    "status": p.get("status"),
+                    "done": done,
+                    "total": total,
+                }
+            )
+        print(json.dumps({"installed": installed, "partial": partial_out}, indent=2))
+        return
 
     print()
     print(color(f"  {'INSTALLED':<32}SIZE", BOLD))
@@ -426,8 +489,8 @@ def cmd_list() -> None:
     print()
 
 
-def cmd_resume() -> None:
-    cfg = load_config()
+def cmd_resume(cfg: dict | None = None) -> None:
+    cfg = cfg or load_config()
     if not WORK_DIR.exists():
         print(color("  nothing to resume", DIM))
         return
@@ -446,6 +509,111 @@ def cmd_resume() -> None:
         install(rec["name"], rec["tag"], cfg, record=rec)
 
 
+def cmd_rm(ref: str, assume_yes: bool = False) -> int:
+    """Remove an installed model: both manifests, then unreferenced blobs."""
+    try:
+        name, tag = split_model(ref)
+    except DownloadError as exc:
+        print(color(f"\n  error: {exc}", RED))
+        return 1
+    short = name.replace("library/", "") + ":" + tag
+    targets = [p for p in manifest_paths(name, tag) if p.is_file()]
+    if not targets:
+        print(color(f"\n  {short} is not installed", YELLOW))
+        return 1
+
+    manifest = None
+    for target in targets:
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                manifest = data
+                break
+        except Exception:
+            continue
+    digests = manifest_digests(manifest or {})
+    blobs_dir = ollama_models_dir() / "blobs"
+    own_size = sum(
+        (blobs_dir / blob_rel(d)).stat().st_size
+        for d in digests
+        if (blobs_dir / blob_rel(d)).is_file()
+    )
+
+    print()
+    print(color(f"  remove {short}", BOLD))
+    print(color(f"  manifest: {len(targets)} file(s)   unique blobs: {len(digests)}", DIM))
+    print(color(f"  size of this model's blobs: {human_size(own_size)}", DIM))
+    if not assume_yes:
+        if not sys.stdin.isatty():
+            print(color("  run: ograb rm <model> --yes", YELLOW))
+            return 1
+        try:
+            answer = input(color(f"  Remove {short}? [y/N] ", CYAN)).strip().lower()
+        except EOFError:
+            return 1
+        if answer not in ("y", "yes"):
+            print(color("  cancelled", DIM))
+            return 1
+
+    removed_manifests = 0
+    for target in targets:
+        try:
+            target.unlink()
+            removed_manifests += 1
+        except OSError as exc:
+            print(color(f"  could not remove {target}: {exc}", RED))
+            return 1
+        try:
+            target.parent.rmdir()  # only removes it when no other tag is left
+        except OSError:
+            pass
+
+    # keep every blob that any other remaining model still references
+    still_used: set[str] = set()
+    for path in all_manifest_files():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            still_used |= manifest_digests(data)
+
+    removed_blobs = 0
+    freed = 0
+    for digest in sorted(digests):
+        if digest in still_used:
+            continue
+        dest = blobs_dir / blob_rel(digest)
+        if dest.is_file():
+            freed += dest.stat().st_size
+            try:
+                dest.unlink()
+                removed_blobs += 1
+            except OSError as exc:
+                print(color(f"  could not remove blob {digest[:19]}: {exc}", RED))
+        Path(str(dest) + ".grabjson").unlink(missing_ok=True)
+
+    try:
+        wf = work_file(name, tag)
+        wf.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    shared = len(digests & still_used)
+    print(
+        color(f"  removed {short}", GREEN + BOLD)
+        + color(
+            f"   {removed_manifests} manifest(s), {removed_blobs} blob(s), "
+            f"{human_size(freed)} freed",
+            DIM,
+        )
+    )
+    if shared > 0:
+        print(color(f"  kept {shared} blob(s) shared with other models", DIM))
+    print()
+    return 0
+
+
 def usage() -> None:
     print(
         f"""
@@ -454,13 +622,16 @@ def usage() -> None:
   usage:
     ograb                    pick a model from the list
     ograb <model>[:tag]      e.g. ograb qwen2.5:7b
-    ograb list               installed + partial models
+    ograb list [--json]      installed + partial models
     ograb resume             continue partial downloads
+    ograb rm <model>[:tag]   remove a model and its unused blobs
+    ograb --proxy URL <model>  use this proxy for one command
 
   notes:
     Blobs go straight into ~/.ollama/models/blobs, so once a model finishes
     it shows up in 'ollama list' immediately. Interrupted downloads resume
-    from the exact byte they stopped at.
+    from the exact byte they stopped at. 'rm' keeps blobs shared with other
+    models.
 """
     )
 
@@ -485,9 +656,48 @@ def guard_single_instance() -> None:
 
 def main(argv: list[str]) -> None:
     setup_console()
+    json_mode = False
+    assume_yes = False
+    cli_proxy = None
+    args = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-y", "--yes"):
+            assume_yes = True
+        elif a == "--json":
+            json_mode = True
+        elif a == "--proxy":
+            if i + 1 >= len(argv):
+                print(color("\n  error: --proxy needs a URL\n", RED))
+                raise SystemExit(2)
+            i += 1
+            cli_proxy = argv[i]
+        elif a.startswith("--proxy="):
+            cli_proxy = a.split("=", 1)[1]
+        else:
+            args.append(a)
+        i += 1
+    argv = args
+
+    cfg = load_config()
+    if cli_proxy:
+        if "://" not in cli_proxy:
+            cli_proxy = "http://" + cli_proxy
+        if not cli_proxy.startswith(("http://", "https://")):
+            print(
+                color(
+                    "\n  error: --proxy must be http:// or https:// "
+                    "(e.g. http://127.0.0.1:8080)\n",
+                    RED,
+                )
+            )
+            raise SystemExit(2)
+        cfg["proxy"] = cli_proxy
+
     if not argv:
         guard_single_instance()
-        menu()
+        menu(cfg)
         return
     cmd = argv[0].lower()
     if cmd in ("-h", "--help", "help"):
@@ -497,15 +707,20 @@ def main(argv: list[str]) -> None:
         print(f"{APP} {__version__}")
         return
     if cmd == "list":
-        cmd_list()
+        cmd_list(json_mode=json_mode)
         return
     if cmd == "resume":
         guard_single_instance()
-        cmd_resume()
+        cmd_resume(cfg)
         return
+    if cmd == "rm":
+        guard_single_instance()
+        if len(argv) < 2:
+            print(color("\n  usage: ograb rm <model>[:tag] [--yes]\n", RED))
+            raise SystemExit(2)
+        raise SystemExit(cmd_rm(argv[1], assume_yes=assume_yes))
 
     guard_single_instance()
-    cfg = load_config()
     name, tag = split_model(argv[0])
     install(name, tag, cfg)
 

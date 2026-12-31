@@ -47,13 +47,26 @@ def _headers(extra: dict | None) -> dict:
     return h
 
 
-def probe(url: str, headers: dict | None = None, timeout: int = 30) -> tuple[int | None, bool]:
+def build_opener(proxy: str | None = None) -> urllib.request.OpenerDirector:
+    """An opener that sends every request through proxy when one is set."""
+    if not proxy:
+        return urllib.request.build_opener()
+    handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+    return urllib.request.build_opener(handler)
+
+
+def probe(
+    url: str,
+    headers: dict | None = None,
+    timeout: int = 30,
+    proxy: str | None = None,
+) -> tuple[int | None, bool]:
     """Return (total_size, supports_range)."""
     h = _headers(headers)
     h["Range"] = "bytes=0-0"
     req = urllib.request.Request(url, headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with build_opener(proxy).open(req, timeout=timeout) as resp:
             supports = resp.status == 206
             total = None
             content_range = resp.headers.get("Content-Range") or ""
@@ -67,7 +80,11 @@ def probe(url: str, headers: dict | None = None, timeout: int = 30) -> tuple[int
                     total = int(cl)
             return total, supports
     except urllib.error.HTTPError as exc:
-        raise DownloadError(f"HTTP {exc.code} while probing stream") from exc
+        raise DownloadError(f"HTTP {exc.code} while probing stream: {exc}") from exc
+    except DownloadError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - DNS, proxy, TLS, timeouts
+        raise DownloadError(f"could not reach the stream: {exc}") from exc
 
 
 def _plan_chunks(total: int) -> list[dict]:
@@ -97,6 +114,7 @@ class SegmentedDownloader:
         timeout: int = 30,
         label: str = "",
         progress: "Progress | None" = None,
+        proxy: str | None = None,
     ) -> None:
         self.url = url
         self.path = Path(path)
@@ -107,6 +125,8 @@ class SegmentedDownloader:
         self.timeout = timeout
         self.label = label
         self.progress = progress
+        self.proxy = proxy
+        self._opener = build_opener(proxy)
         self._own_progress = progress is None
 
         self.chunks: list[dict] = []
@@ -134,7 +154,9 @@ class SegmentedDownloader:
             return
 
         if self.total is None:
-            self.total, supports = probe(self.url, self.headers, self.timeout)
+            self.total, supports = probe(
+                self.url, self.headers, self.timeout, self.proxy
+            )
             self._range_ok = supports
         if not self.total or not self._range_ok:
             return  # plain single-stream download
@@ -171,7 +193,7 @@ class SegmentedDownloader:
             before = chunk["done"]
             try:
                 req = urllib.request.Request(self.url, headers=headers)
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with self._opener.open(req, timeout=self.timeout) as resp:
                     if resp.status == 200 and offset > 0:
                         raise RangeNotSupported("server ignored byte range")
                     while chunk["done"] < (chunk["end"] - chunk["start"]):
@@ -210,7 +232,7 @@ class SegmentedDownloader:
     # ------------------------------------------------------------------ single
     def _single_stream(self) -> None:
         headers = _headers(self.headers)
-        with urllib.request.urlopen(
+        with self._opener.open(
             urllib.request.Request(self.url, headers=headers), timeout=self.timeout
         ) as resp, open(self.path, "wb") as fp:
             while True:

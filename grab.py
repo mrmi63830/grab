@@ -11,6 +11,7 @@ Usage:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import subprocess
@@ -31,11 +32,14 @@ from grabcore.sources import (
     build_generic_choice,
     build_youtube_choices,
     detect_platform,
+    entry_video_url,
     fetch_info,
+    fetch_playlist,
     first_video,
     guess_title,
     has_subtitles,
     is_youtube,
+    playlist_entries,
     ytdlp_bin,
 )
 from grabcore.ui import BOLD, CYAN, DIM, GREEN, GREY, RED, YELLOW, color
@@ -44,14 +48,27 @@ from grabcore.util import (
     ensure_dest,
     human_size,
     load_config,
+    render_filename,
     sanitize,
     save_config,
     setup_console,
     tool_path,
     unique_path,
+    validate_filename_template,
 )
 
 APP = "grab"
+JSON_MODE = False
+_JSON_REDIRECT = False
+_LAST_ERROR: str | None = None
+_CLI_OVERRIDES: dict = {}
+
+
+def config() -> dict:
+    """load_config plus flags given on this command line (e.g. --proxy)."""
+    cfg = load_config()
+    cfg.update({k: v for k, v in _CLI_OVERRIDES.items() if v is not None})
+    return cfg
 
 
 # --------------------------------------------------------------------------
@@ -62,8 +79,19 @@ def banner() -> None:
 
 
 def die(msg: str, code: int = 1) -> None:
-    print(color(f"\n  error: {msg}\n", RED))
+    global _LAST_ERROR
+    _LAST_ERROR = msg
+    if JSON_MODE:
+        if not _JSON_REDIRECT:
+            print(json.dumps({"ok": False, "error": msg}))
+    else:
+        print(color(f"\n  error: {msg}\n", RED))
     sys.exit(code)
+
+
+def proxy_flag(cfg: dict) -> list[str]:
+    proxy = cfg.get("proxy")
+    return ["--proxy", str(proxy)] if proxy else []
 
 
 def guard_single_instance() -> None:
@@ -110,6 +138,7 @@ def run_ytdlp_download(url: str, format_id: str, out_tmpl: Path, cfg: dict) -> P
     cmd = [ytdlp_bin(), "-f", format_id, "--no-warnings", "--continue", "--no-part"]
     if cfg.get("cookies_from_browser"):
         cmd += ["--cookies-from-browser", cfg["cookies_from_browser"]]
+    cmd += proxy_flag(cfg)
     cmd += ["-o", str(out_tmpl), url]
     proc = subprocess.run(cmd)
     if proc.returncode != 0:
@@ -136,6 +165,7 @@ def download_subs(url: str, dest: Path, title: str, cfg: dict) -> None:
     ]
     if cfg.get("cookies_from_browser"):
         cmd += ["--cookies-from-browser", cfg["cookies_from_browser"]]
+    cmd += proxy_flag(cfg)
     try:
         subprocess.run(cmd, capture_output=True, timeout=180)
     except Exception:
@@ -233,7 +263,8 @@ def run_choice(
 ) -> Path:
     preflight(choice)
     dest = ensure_dest(cfg)
-    title = sanitize(guess_title(info))
+    title = render_filename(cfg.get("filename") or "{title}", info, platform)
+    proxy = cfg.get("proxy")
     streams_plan = []
     for stream in choice.streams:
         ext = stream_ext(stream)
@@ -308,6 +339,7 @@ def run_choice(
                     connections=cfg["connections"],
                     retries=cfg["retries"],
                     label=label,
+                    proxy=proxy,
                 )
                 dl.run()
             else:
@@ -378,8 +410,9 @@ def run_choice(
 def fetch_info_auto(url: str, cfg: dict) -> dict:
     """Fetch metadata; if the site wants a session, borrow browser cookies."""
     configured = cfg.get("cookies_from_browser")
+    proxy = cfg.get("proxy")
     try:
-        return fetch_info(url, configured)
+        return fetch_info(url, configured, proxy)
     except YtdlpError as exc:
         if configured:
             raise
@@ -391,7 +424,7 @@ def fetch_info_auto(url: str, cfg: dict) -> dict:
             raise
         for browser in ("edge", "chrome", "firefox", "brave", "chromium", "opera"):
             try:
-                info = fetch_info(url, browser)
+                info = fetch_info(url, browser, proxy)
             except Exception:
                 continue
             print(color(f"  using cookies from {browser}", DIM))
@@ -478,14 +511,14 @@ def wipe_entry(entry: dict) -> None:
     print(color("  partial data removed, starting fresh", DIM))
 
 
-def resume_entry(entry: dict, cfg: dict) -> None:
+def resume_entry(entry: dict, cfg: dict) -> Path | None:
     print()
     print(color(f"  resuming {entry.get('title') or entry['url']}", CYAN))
     try:
         info = fetch_info_auto(entry["url"], cfg)
     except YtdlpError as exc:
         print(color(f"  skipped: {exc}", RED))
-        return
+        return None
 
     formats = {str(f.get("format_id")): f for f in info.get("formats") or []}
     streams: list[Stream] = []
@@ -505,7 +538,7 @@ def resume_entry(entry: dict, cfg: dict) -> None:
             )
         )
         state.update_entry(entry["id"], status="error")
-        return
+        return None
 
     choice = Choice(
         label=entry.get("title") or "resume",
@@ -513,7 +546,7 @@ def resume_entry(entry: dict, cfg: dict) -> None:
         kind=entry.get("kind") or "av",
     )
     try:
-        run_choice(
+        return run_choice(
             entry["url"],
             info,
             choice,
@@ -523,6 +556,7 @@ def resume_entry(entry: dict, cfg: dict) -> None:
         )
     except DownloadError as exc:
         print(color(f"  skipped: {exc}", RED))
+        return None
 
 
 def pick_choice(choices: list[Choice], title: str, auto: bool = False) -> Choice:
@@ -533,23 +567,132 @@ def pick_choice(choices: list[Choice], title: str, auto: bool = False) -> Choice
     return choices[idx]
 
 
-def flow_interactive(url: str, auto_best: bool = False) -> None:
-    cfg = load_config()
+def best_choice(info: dict, cfg: dict) -> Choice | None:
+    """Highest quality without asking: used for every playlist video."""
+    have_ffmpeg = bool(ffmpeg_bin())
+    if is_youtube(info):
+        choices = build_youtube_choices(info)
+        if not have_ffmpeg:
+            choices = [c for c in choices if not needs_merge(c)]
+        return choices[0] if choices else None
+    return build_generic_choice(info, allow_merge=have_ffmpeg)
+
+
+def download_playlist(url: str, cfg: dict) -> tuple[list[Path], list[dict]]:
+    """Download every video in a playlist, best quality, one after another."""
+    print(color("\n  reading playlist ...", DIM))
+    flat = fetch_playlist(
+        url, cfg.get("cookies_from_browser"), cfg.get("proxy")
+    )
+    entries = playlist_entries(flat)
+    if not entries:
+        raise YtdlpError("this playlist has no downloadable videos")
+    title = flat.get("title") or "playlist"
+    total = len(entries)
+    print(color(f"  {title}  ({total} videos)", BOLD))
+    print(color("  best quality for each, one at a time - Ctrl+C stops safely", DIM))
+
+    files: list[Path] = []
+    failures: list[dict] = []
+    done_targets: set[str] = set()
+    for idx, entry in enumerate(entries, start=1):
+        target = entry_video_url(entry, url)
+        if not target or target in done_targets:
+            continue
+        done_targets.add(target)
+        label = entry.get("title") or target
+        print()
+        print(color(f"  [{idx}/{total}] {label}", CYAN))
+        try:
+            known = [
+                e
+                for e in state.find_by_url(target)
+                if e.get("status") == "done"
+                and e.get("path")
+                and Path(e["path"]).exists()
+            ]
+            if known:
+                print(color("  already downloaded - skipping", DIM))
+                files.append(Path(known[-1]["path"]))
+                continue
+            info = fetch_info_auto(target, cfg)
+            info, nested = first_video(info)
+            if nested:
+                inner = info.get("webpage_url") or info.get("url")
+                if not inner:
+                    raise YtdlpError("could not read this playlist entry")
+                info = fetch_info_auto(inner, cfg)
+            if info.get("live_status") == "is_upcoming":
+                raise DownloadError("live stream has not started yet")
+            if info.get("is_live") or info.get("live_status") == "is_live":
+                raise DownloadError("live stream skipped in playlist mode")
+            choice = best_choice(info, cfg)
+            if choice is None:
+                raise DownloadError("no downloadable format (ffmpeg may be required)")
+            out = run_choice(
+                target,
+                info,
+                choice,
+                cfg,
+                platform=detect_platform(target),
+            )
+            files.append(out)
+        except (YtdlpError, DownloadError) as exc:
+            failures.append({"url": target, "title": label, "error": str(exc)})
+            print(color(f"  skipped: {exc}", RED))
+
+    print()
+    print(
+        color(
+            f"  playlist finished: {len(files)} downloaded, {len(failures)} failed",
+            GREEN if not failures else YELLOW,
+        )
+    )
+    for item in failures:
+        print(color(f"    failed: {item['title']} - {item['error']}", RED))
+    print()
+    return files, failures
+
+
+def flow_interactive(
+    url: str,
+    auto_best: bool = False,
+    playlist: bool = False,
+) -> tuple[list[Path], list[dict]]:
+    cfg = config()
     platform = detect_platform(url)
 
     known = state.find_by_url(url)
     if known:
         action, entry = confirm_existing(known[-1], auto_best)
         if action == "cancel":
-            return
+            return [], []
         if action == "resume" and entry:
-            resume_entry(entry, cfg)
-            return
+            out = resume_entry(entry, cfg)
+            return ([out] if out else []), []
         if action == "restart" and entry:
             wipe_entry(entry)
 
     print(color(f"\n  fetching info  ({platform}) ...", DIM))
     info = fetch_info_auto(url, cfg)
+
+    if info.get("_type") == "playlist":
+        if playlist:
+            return download_playlist(url, cfg)
+        entries = [e for e in info.get("entries") or [] if e]
+        count = info.get("playlist_count") or len(entries)
+        title = info.get("title") or "playlist"
+        take_all = False
+        if not (auto_best or JSON_MODE or not sys.stdin.isatty()):
+            idx = ui.select(
+                f"Playlist: {title} ({count} videos)",
+                ["First video only", "Download all videos", "Cancel"],
+            )
+            if idx == 2:
+                return [], []
+            take_all = idx == 1
+        if take_all:
+            return download_playlist(url, cfg)
 
     info, playlist_note = first_video(info)
     if playlist_note:
@@ -602,7 +745,8 @@ def flow_interactive(url: str, auto_best: bool = False) -> None:
         else:
             print(color(f"  {platform}: highest quality selected automatically", DIM))
 
-    run_choice(url, info, choice, cfg, platform=platform)
+    out = run_choice(url, info, choice, cfg, platform=platform)
+    return [out], []
 
 
 def flow_platform_menu() -> None:
@@ -621,7 +765,7 @@ def flow_platform_menu() -> None:
 
 
 def flow_resume(entry_id: str | None = None) -> None:
-    cfg = load_config()
+    cfg = config()
     items = state.load_history()
     targets = [
         e
@@ -656,8 +800,33 @@ def entry_progress(entry: dict) -> tuple[int, int]:
     return done, total
 
 
-def cmd_list() -> None:
+def cmd_list(json_mode: bool = False) -> None:
     items = state.load_history()
+    if json_mode:
+        out = []
+        for e in items[-40:]:
+            record = {
+                key: e.get(key)
+                for key in (
+                    "id",
+                    "url",
+                    "title",
+                    "platform",
+                    "status",
+                    "path",
+                    "size",
+                    "error",
+                    "created",
+                    "updated",
+                )
+                if e.get(key) is not None
+            }
+            if e.get("status") in ("downloading", "incomplete"):
+                done, total = entry_progress(e)
+                record["progress"] = {"done": done, "total": total}
+            out.append(record)
+        print(json.dumps(out, indent=2))
+        return
     if not items:
         print(color("\n  no downloads yet\n", DIM))
         return
@@ -696,7 +865,7 @@ def cmd_list() -> None:
 
 
 def cmd_config(args: list[str]) -> None:
-    cfg = load_config()
+    cfg = config()
     if not args:
         print()
         print(color(f"  config file: {CONFIG_PATH}", DIM))
@@ -705,7 +874,7 @@ def cmd_config(args: list[str]) -> None:
         print()
         return
     if args[0] == "set" and len(args) >= 3:
-        key, value = args[1], args[2]
+        key, value = args[1], " ".join(args[2:])
         if key not in cfg:
             die(f"unknown setting: {key}")
         if key in ("connections", "retries"):
@@ -718,6 +887,28 @@ def cmd_config(args: list[str]) -> None:
             if key == "retries" and not 1 <= number <= 50:
                 die("retries must be between 1 and 50")
             value = number
+        elif key == "check_updates":
+            low = value.strip().lower()
+            if low in ("1", "true", "yes", "on"):
+                value = True
+            elif low in ("0", "false", "no", "off"):
+                value = False
+            else:
+                die("check_updates must be true or false")
+        elif key == "proxy":
+            value = value.strip()
+            if value.lower() in ("", "none", "off", "clear"):
+                value = None
+            else:
+                if "://" not in value:
+                    value = "http://" + value
+                if not value.startswith(("http://", "https://")):
+                    die("proxy must start with http:// or https:// (e.g. http://127.0.0.1:8080)")
+        elif key == "filename":
+            try:
+                validate_filename_template(value)
+            except ValueError as exc:
+                die(str(exc))
         else:
             value = str(value)
         cfg[key] = value
@@ -736,11 +927,14 @@ def usage() -> None:
     grab                      choose a platform, paste a link
     grab <url>                download (platform auto-detected)
     grab -y <url>             skip menus, take the best quality
+    grab --playlist <url>     download every video in a playlist (best each)
+    grab --json <url>         machine-readable result on stdout
+    grab --proxy URL <url>    use this proxy for one command
     grab setup                check and install yt-dlp + ffmpeg
     grab setup --refresh      update yt-dlp while checking tools
     grab update [target]      update yt-dlp (default), ffmpeg, or all
-    grab doctor               show versions, paths and last errors
-    grab list                 show downloads
+    grab doctor [--json]      versions, paths and last errors
+    grab list [--json]        show downloads
     grab resume [id]          continue an incomplete download
     grab config               show settings
     grab config set k v       e.g. grab config set connections 24
@@ -748,8 +942,10 @@ def usage() -> None:
   notes:
     YouTube asks which quality to grab.
     Instagram / X / Threads / Facebook / TikTok always take the best quality.
+    Playlist link asks: first video, all videos, or cancel (-y takes first).
+    Filename template fields: {{title}} {{id}} {{platform}} {{uploader}} {{date}} {{height}}
 
-  files: {load_config()['dest']}
+  files: {config()['dest']}
 """
     )
 
@@ -790,24 +986,115 @@ def ensure_requirements(assume_yes: bool = False) -> None:
         answer = ask(f"download {', '.join(installable)} now? [Y/n]")
         if answer.lower() in ("n", "no"):
             return
-    run_setup(assume_yes=True)
+    run_setup(assume_yes=True, proxy=config().get("proxy"))
+
+
+def file_json(path: Path) -> dict:
+    return {
+        "path": str(path),
+        "name": path.name,
+        "size": path.stat().st_size if path.exists() else None,
+    }
+
+
+def emit_json_result(
+    files: list[Path], failures: list[dict], playlist: bool
+) -> None:
+    if not files and not failures:
+        print(json.dumps({"ok": False, "cancelled": True}))
+        return
+    if len(files) == 1 and not failures and not playlist:
+        print(json.dumps({"ok": True, **file_json(files[0])}))
+        return
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "playlist": playlist,
+                "count": len(files),
+                "files": [file_json(p) for p in files],
+                "failed": failures,
+            },
+            indent=2,
+        )
+    )
+
+
+def run_url(url: str, auto_best: bool, playlist: bool) -> tuple[list[Path], list[dict]]:
+    banner()
+    guard_single_instance()
+    ensure_requirements(auto_best)
+    if not auto_best:
+        from grabcore.updatecheck import maybe_notify
+
+        maybe_notify(proxy=config().get("proxy"))
+    try:
+        return flow_interactive(url, auto_best=auto_best, playlist=playlist)
+    except YtdlpError as exc:
+        msg = str(exc)
+        low = msg.lower()
+        if any(
+            k in low
+            for k in ("logged-in", "login", "cookies", "sign in", "rate-limit")
+        ):
+            print(
+                color(
+                    "  hint: this site wants a logged-in session. Run once:\n"
+                    "        grab config set cookies_from_browser chrome\n"
+                    "        (or: edge / firefox / brave)",
+                    YELLOW,
+                )
+            )
+        die(msg)
+    except DownloadError as exc:
+        die(str(exc))
 
 
 def main(argv: list[str]) -> None:
+    global JSON_MODE
     setup_console()
     auto_best = False
+    json_mode = False
+    want_playlist = False
+    cli_proxy = None
     args = []
-    for a in argv:
+    i = 0
+    while i < len(argv):
+        a = argv[i]
         if a in ("-y", "--yes", "--best"):
             auto_best = True
+        elif a == "--json":
+            json_mode = True
+        elif a == "--playlist":
+            want_playlist = True
+        elif a == "--proxy":
+            if i + 1 >= len(argv):
+                die("--proxy needs a URL, e.g. --proxy http://127.0.0.1:8080")
+            i += 1
+            cli_proxy = argv[i]
+        elif a.startswith("--proxy="):
+            cli_proxy = a.split("=", 1)[1]
         else:
             args.append(a)
+        i += 1
     argv = args
+    JSON_MODE = json_mode
+    if cli_proxy:
+        if "://" not in cli_proxy:
+            cli_proxy = "http://" + cli_proxy
+        if not cli_proxy.startswith(("http://", "https://")):
+            die("--proxy must be http:// or https:// (e.g. http://127.0.0.1:8080)")
+        _CLI_OVERRIDES["proxy"] = cli_proxy
 
     if not argv:
+        if json_mode:
+            die("--json needs a link, list or doctor")
         banner()
         guard_single_instance()
         ensure_requirements(auto_best)
+        from grabcore.updatecheck import maybe_notify
+
+        maybe_notify(proxy=config().get("proxy"))
         flow_platform_menu()
         return
 
@@ -823,19 +1110,30 @@ def main(argv: list[str]) -> None:
 
         guard_single_instance()
         refresh = any(a in ("--refresh", "-r") for a in argv[1:])
-        sys.exit(run_setup(assume_yes=auto_best, refresh=refresh))
+        sys.exit(
+            run_setup(
+                assume_yes=auto_best,
+                refresh=refresh,
+                proxy=config().get("proxy"),
+            )
+        )
     if cmd in ("update", "upgrade"):
         from grabcore.setup import run_update
 
         guard_single_instance()
-        sys.exit(run_update(argv[1] if len(argv) > 1 else "yt-dlp"))
+        sys.exit(
+            run_update(
+                argv[1] if len(argv) > 1 else "yt-dlp",
+                proxy=config().get("proxy"),
+            )
+        )
     if cmd == "list":
-        cmd_list()
+        cmd_list(json_mode=json_mode)
         return
     if cmd == "doctor":
         from grabcore.doctor import run_doctor
 
-        run_doctor()
+        run_doctor(json_mode=json_mode)
         return
     if cmd == "resume":
         guard_single_instance()
@@ -851,26 +1149,22 @@ def main(argv: list[str]) -> None:
             url = "https://" + url
         else:
             die("that does not look like a link")
-    banner()
-    guard_single_instance()
-    ensure_requirements(auto_best)
-    try:
-        flow_interactive(url, auto_best=auto_best)
-    except YtdlpError as exc:
-        msg = str(exc)
-        low = msg.lower()
-        if any(k in low for k in ("logged-in", "login", "cookies", "sign in", "rate-limit")):
-            print(
-                color(
-                    "  hint: this site wants a logged-in session. Run once:\n"
-                    "        grab config set cookies_from_browser chrome\n"
-                    "        (or: edge / firefox / brave)",
-                    YELLOW,
-                )
-            )
-        die(msg)
-    except DownloadError as exc:
-        die(str(exc))
+    if json_mode:
+        global _JSON_REDIRECT
+        _JSON_REDIRECT = True
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                files, failures = run_url(url, auto_best, want_playlist)
+        except SystemExit as exc:
+            _JSON_REDIRECT = False
+            code = exc.code if isinstance(exc.code, int) else 1
+            print(json.dumps({"ok": False, "error": _LAST_ERROR or "cancelled"}))
+            raise SystemExit(code)
+        finally:
+            _JSON_REDIRECT = False
+        emit_json_result(files, failures, want_playlist)
+        return
+    run_url(url, auto_best, want_playlist)
 
 
 if __name__ == "__main__":

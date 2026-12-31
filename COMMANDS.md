@@ -12,6 +12,9 @@ Every command works from any folder (global `grab` command).
 | `grab <link>` | Platform is detected from the link |
 | `grab -y <link>` | No menus, best quality |
 | `grab --best <link>` | Same as `-y` |
+| `grab --playlist <link>` | Download every video in a playlist, best quality each |
+| `grab --json <link>` | Machine-readable result on stdout; logs go to stderr |
+| `grab --proxy URL <link>` | Use this proxy for one command (overrides config) |
 
 ### Examples
 
@@ -25,7 +28,21 @@ grab "https://www.threads.net/@user/post/XXXXXXX"
 grab "https://fb.watch/XXXXXXX"
 grab "https://vm.tiktok.com/XXXXXXX"
 grab -y "https://www.youtube.com/watch?v=XXXXXXX"
+grab --playlist "https://www.youtube.com/playlist?list=XXXXXXX"
+grab --json -y "https://www.youtube.com/watch?v=XXXXXXX"
+grab --proxy http://127.0.0.1:8080 -y "https://www.youtube.com/watch?v=XXXXXXX"
 ```
+
+`--json` prints one document on stdout:
+
+```json
+{"ok": true, "path": "C:\\Users\\<you>\\Documents\\Download vids\\Title.mp4", "name": "Title.mp4", "size": 123456}
+```
+
+Single downloads return `path`, `name`, `size`; a playlist (or `--playlist`)
+returns `count`, `files` and `failed`. On failure: `{"ok": false, "error": "..."}`
+with a non-zero exit code. `--json` disables interactive menus, so pair it with
+`-y` for YouTube quality selection.
 
 ---
 
@@ -72,6 +89,7 @@ without asking. Use `grab list` to review everything.
 | Command | Description |
 | --- | --- |
 | `grab list` | All downloads with progress % |
+| `grab list --json` | Same list as JSON (id, status, path, progress, error) |
 | `grab resume` | Continue every unfinished download |
 | `grab resume <id>` | Continue one specific download |
 
@@ -94,12 +112,23 @@ grab resume a1b2c3d4
 | `grab config set retries 8` | Chunk retry attempts (default 6) |
 | `grab config set dest "D:\Videos"` | Change save folder |
 | `grab config set cookies_from_browser chrome` | Browser cookies (chrome / edge / firefox / brave / opera) |
+| `grab config set proxy http://127.0.0.1:8080` | Proxy for engine, yt-dlp, setup/update and `ograb` (`none` clears) |
+| `grab config set filename "{date} - {title} [{id}]"` | Output name template without extension |
+| `grab config set check_updates false` | Turn off the weekly yt-dlp update hint (default `true`) |
+
+Filename template fields: `{title}`, `{id}`, `{platform}`, `{uploader}`,
+`{date}`, `{height}`. Unknown placeholders are rejected. A bare `host:port`
+proxy gets `http://` added; `--proxy URL` overrides config for one command.
+Only `http://` and `https://` proxies are supported.
 
 ```powershell
 grab config
 grab config set connections 24
 grab config set dest "D:\Videos"
 grab config set cookies_from_browser chrome
+grab config set filename "{date} - {title} [{id}]"
+grab config set proxy http://127.0.0.1:8080
+grab config set proxy none
 ```
 
 ---
@@ -109,7 +138,8 @@ grab config set cookies_from_browser chrome
 ```powershell
 grab --help
 grab --version
-grab doctor       # versions, tool paths, lock state, last errors
+grab doctor          # versions, tool paths, lock state, last errors
+grab doctor --json   # same data as JSON
 ```
 
 ---
@@ -141,10 +171,12 @@ command instead.
 replaces the working copy. A mismatch deletes the bad download and stops.
 
 **Doctor** — one screen with versions, tool paths, config, lock state and the
-last errors. It makes no network calls:
+last errors. It makes no network calls. Add `--json` for the same data as a
+single JSON object:
 
 ```powershell
 grab doctor
+grab doctor --json
 ```
 
 Paste its output into a bug report; the issue template asks for it.
@@ -178,14 +210,25 @@ platforms use their package manager. Details: [REQUIREMENTS.md](REQUIREMENTS.md)
 | --- | --- |
 | YouTube (videos / shorts) | Arrow-key menu — 720p / 480p / 360p / audio / subtitles, with sizes |
 | Instagram, X, Threads, Facebook, TikTok, other | Highest quality, no questions asked |
-| Playlist link | First video only — grab downloads one video at a time |
+| Playlist link | Asks: first video, all videos, or cancel (`-y` takes the first; `--playlist` takes all) |
 | Live stream | Warns, then records until Ctrl+C; upcoming streams are refused |
 
 - **Ctrl+C** stops the download and saves progress.
 - **Subtitles** (`en`, `ur`, `hi`) are saved as `.srt` when available.
 - Video and audio are downloaded separately and merged into **MP4**.
-- A pure playlist is fetched with `--playlist-items 1`; if the first entry has
-  no formats yet, grab fetches that one video before asking for quality.
+- A single-video flow fetches a playlist URL with `--playlist-items 1`; if the
+  first entry has no formats yet, grab fetches that one video before asking for
+  quality.
+- Playlist mode lists the playlist flat, then downloads each video at best
+  quality one after another: finished videos are skipped, partial ones resume,
+  and a failed video is recorded and reported at the end without stopping the
+  rest. Live entries are skipped in playlist mode.
+- The filename template (default `{title}`) is rendered per video and cleaned
+  of characters Windows does not allow.
+- At startup (interactive runs) grab asks GitHub for the latest yt-dlp release
+  at most once every 7 days and prints a one-line hint when yours is older.
+  The result is cached in `%LOCALAPPDATA%\grab\update-check.json`; failures are
+  cached too, never raised, and nothing is installed automatically.
 
 ---
 
@@ -196,6 +239,7 @@ platforms use their package manager. Details: [REQUIREMENTS.md](REQUIREMENTS.md)
 | Downloaded videos | `%USERPROFILE%\Documents\Download vids` |
 | In-progress parts | `...\Download vids\.grab-tmp\` |
 | Config + history | `%LOCALAPPDATA%\grab\` |
+| Update-check cache | `%LOCALAPPDATA%\grab\update-check.json` |
 | Single-instance lock | `%LOCALAPPDATA%\grab\grab.lock` (deleted automatically) |
 | Downloaded tools (`grab setup`) | `%LOCALAPPDATA%\grab\bin\` |
 | Source code | this repository |
@@ -223,7 +267,7 @@ that removes the saved progress.
 | Stream URL expired | Run `grab resume` — it fetches fresh URLs and continues from the saved bytes |
 | Wrong quality downloaded | Run `grab <link>` and pick again; choose "Download again" if asked |
 | `checksum mismatch` during setup/update | The corrupted download is removed automatically; run the same command again |
-| Playlist link downloaded one video | Expected — grab handles one video at a time; open the video you want |
+| Playlist link downloaded one video | Pass `--playlist` (or pick "Download all videos" in the menu) to fetch every video |
 
 ---
 
@@ -252,6 +296,7 @@ parallel chunks and verified with SHA-256, then written into
 | `ograb` | Arrow-key menu: top 3 models, more models, or type a name |
 | `ograb <model>` | Download a specific model (default tag `latest`) |
 | `ograb <model>:<tag>` | Download a specific tag |
+| `ograb --proxy URL <model>` | Use this proxy for one command (or `grab config set proxy`) |
 
 ```powershell
 ograb
@@ -274,14 +319,23 @@ Recommended shortlist:
 | Command | Description |
 | --- | --- |
 | `ograb list` | Installed models + partial downloads with progress % |
+| `ograb list --json` | Same data as JSON (`installed`, `partial`) |
 | `ograb resume` | Continue every partial download |
+| `ograb rm <model>[:tag]` | Remove a model: deletes its manifests, then only blobs no other model uses |
 | `ograb --help` | Usage |
 | `ograb --version` | Version |
 
 ```powershell
 ograb list
 ograb resume
+ograb rm llama3.2:3b          # asks for confirmation
+ograb rm llama3.2:3b --yes    # no prompt
 ```
+
+`ograb rm` refuses when the model is not installed, scans both manifest
+layouts before deleting blobs, and keeps any blob still referenced by another
+model. It never touches the Ollama server; run `ollama list` afterwards to
+confirm.
 
 ## 3. Run the model
 

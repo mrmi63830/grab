@@ -62,6 +62,13 @@ non-interactive shells use this form.
 - `grab update` refreshes what `grab setup` already installed. This is the fix
   when a site changes and an extractor stops working; `grab setup --refresh`
   does the same while re-checking every requirement.
+- `grab setup`, `grab update`, the installer downloads and the background check
+  all honour the configured proxy (`grab config set proxy http://127.0.0.1:8080`).
+- At startup `grab` asks GitHub for the latest `yt-dlp` release at most once
+  every 7 days and prints a one-line hint when yours is older. The answer is
+  cached in `%LOCALAPPDATA%\grab\update-check.json`; failures are cached too and
+  never block a download. Turn it off with
+  `grab config set check_updates false`. Nothing is installed automatically.
 
 ## Manual install
 
@@ -104,8 +111,9 @@ size while the video part, audio part and merged MP4 exist together.
 ## Verify
 
 ```powershell
-grab doctor       # versions, paths, lock state, last errors (no network)
-grab setup        # shows where each tool was found
+grab doctor         # versions, paths, lock state, last errors (no network)
+grab doctor --json  # same as JSON for scripts
+grab setup          # shows where each tool was found
 yt-dlp --version
 ffmpeg -version
 ```

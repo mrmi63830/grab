@@ -51,7 +51,7 @@ class SetupTests(unittest.TestCase):
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(b"old")
 
-        def fake_download(url: str, target: Path, label: str) -> Path:
+        def fake_download(url: str, target: Path, label: str, proxy=None) -> Path:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b"new")
             return target
@@ -90,7 +90,7 @@ class SetupTests(unittest.TestCase):
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(b"old")
 
-        def fake_download(url: str, target: Path, label: str) -> Path:
+        def fake_download(url: str, target: Path, label: str, proxy=None) -> Path:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b"evil")
             return target
@@ -129,7 +129,7 @@ class SetupTests(unittest.TestCase):
     def test_update_ytdlp_calls_force_install(self) -> None:
         with mock.patch("grabcore.setup.install_ytdlp") as install:
             self.assertEqual(setup.run_update("yt-dlp"), 0)
-        install.assert_called_once_with(force=True)
+        install.assert_called_once_with(force=True, proxy=None)
 
     def test_ffmpeg_update_on_posix_prints_hint(self) -> None:
         with mock.patch("grabcore.setup.can_install_ffmpeg", return_value=False):
@@ -142,7 +142,7 @@ class SetupTests(unittest.TestCase):
         with mock.patch("grabcore.setup.check_tools", return_value=tools):
             with mock.patch("grabcore.setup.install_ytdlp") as install:
                 self.assertEqual(setup.run_setup(refresh=True), 0)
-        install.assert_called_once_with(force=True)
+        install.assert_called_once_with(force=True, proxy=None)
 
     def test_posix_setup_does_not_try_to_install_ffmpeg(self) -> None:
         tools = {"python": "3.12", "yt-dlp": "/bin/yt-dlp", "ffmpeg": None}

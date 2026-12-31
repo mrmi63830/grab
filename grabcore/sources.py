@@ -47,19 +47,7 @@ def ytdlp_bin() -> str:
     )
 
 
-def fetch_info(url: str, cookies_from_browser: str | None = None) -> dict:
-    cmd = [
-        ytdlp_bin(),
-        "-J",
-        "--no-warnings",
-        "--no-playlist",
-        "--playlist-items",
-        "1",
-        "--no-progress",
-    ]
-    if cookies_from_browser:
-        cmd += ["--cookies-from-browser", cookies_from_browser]
-    cmd.append(url)
+def _run_json(cmd: list[str], what: str) -> dict:
     proc = subprocess.run(
         cmd,
         capture_output=True,
@@ -70,11 +58,85 @@ def fetch_info(url: str, cookies_from_browser: str | None = None) -> dict:
     if proc.returncode != 0 or not proc.stdout.strip():
         msg = (proc.stderr or "").strip().splitlines()
         tail = " | ".join(msg[-3:]) if msg else "unknown error"
-        raise YtdlpError(f"could not read video info: {tail}")
+        raise YtdlpError(f"could not read {what}: {tail}")
     try:
         return json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
-        raise YtdlpError("yt-dlp returned unreadable metadata") from exc
+        raise YtdlpError(f"yt-dlp returned unreadable {what}") from exc
+
+
+def _ytdlp_flags(
+    cookies_from_browser: str | None = None, proxy: str | None = None
+) -> list[str]:
+    flags: list[str] = []
+    if cookies_from_browser:
+        flags += ["--cookies-from-browser", cookies_from_browser]
+    if proxy:
+        flags += ["--proxy", proxy]
+    return flags
+
+
+def fetch_info(
+    url: str,
+    cookies_from_browser: str | None = None,
+    proxy: str | None = None,
+) -> dict:
+    cmd = [
+        ytdlp_bin(),
+        "-J",
+        "--no-warnings",
+        "--no-playlist",
+        "--playlist-items",
+        "1",
+        "--no-progress",
+        *_ytdlp_flags(cookies_from_browser, proxy),
+        url,
+    ]
+    return _run_json(cmd, "video info")
+
+
+def fetch_playlist(
+    url: str,
+    cookies_from_browser: str | None = None,
+    proxy: str | None = None,
+) -> dict:
+    """Flat playlist listing - one cheap call, no per-video formats yet."""
+    cmd = [
+        ytdlp_bin(),
+        "-J",
+        "--flat-playlist",
+        "--no-warnings",
+        "--no-progress",
+        *_ytdlp_flags(cookies_from_browser, proxy),
+        url,
+    ]
+    return _run_json(cmd, "playlist info")
+
+
+def playlist_entries(info: dict) -> list[dict]:
+    """Video entries of a playlist, skipping non-video placeholders."""
+    entries = []
+    for entry in info.get("entries") or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("_type") == "playlist":
+            continue
+        target = entry_video_url(entry, info.get("webpage_url") or "")
+        if target:
+            entries.append(entry)
+    return entries
+
+
+def entry_video_url(entry: dict, playlist_url: str = "") -> str:
+    """Best URL for a playlist entry; flat YouTube entries may only carry id."""
+    for key in ("webpage_url", "url"):
+        value = entry.get(key)
+        if isinstance(value, str) and value.startswith(("http://", "https://")):
+            return value
+    vid = entry.get("id")
+    if vid and ("youtube" in playlist_url or entry.get("ie_key") == "Youtube"):
+        return f"https://www.youtube.com/watch?v={vid}"
+    return ""
 
 
 def first_video(info: dict) -> tuple[dict, str | None]:

@@ -23,20 +23,33 @@ continues from the exact byte that was saved — never from zero.
   file sizes. Every other site gets the best quality automatically.
 - **Duplicate link detection** — offers resume, download again, or open the
   file that was already downloaded.
+- **Full playlists** — `grab --playlist <link>` (or the playlist menu) saves
+  every video at best quality, one after another; finished videos are skipped,
+  partial ones resume, failures are listed at the end without stopping the run.
+- **Custom filenames** — `grab config set filename "{date} - {title} [{id}]"`;
+  fields: `{title}`, `{id}`, `{platform}`, `{uploader}`, `{date}`, `{height}`.
+- **Proxy** — `grab config set proxy http://127.0.0.1:8080` (or `--proxy URL`
+  for one command). Covers the engine, yt-dlp, setup/update and `ograb`.
+- **Scriptable output** — `grab list --json`, `grab doctor --json` and
+  `grab --json <link>`: logs go to stderr, one JSON document on stdout.
+- **Update hint** — one quiet line at startup when a newer yt-dlp exists
+  (checked at most once a week; `grab config set check_updates false` turns it
+  off).
 - **Subtitles** — `en`, `ur`, `hi` are saved as `.srt` when available.
 - **One MP4** — video and audio are merged with ffmpeg.
 - **Preflight checks** — a missing `yt-dlp` stops the command before the
   download starts, not after it finishes. Without `ffmpeg`, merge-only
   qualities are hidden and a single-file format is downloaded instead.
 - **Ollama models** — every blob is SHA-256 verified and the manifest is
-  written, so the model shows up in `ollama list` immediately.
+  written, so the model shows up in `ollama list` immediately. `ograb rm`
+  removes a model and only the blobs no other model uses.
 - **Single-line progress** — the line updates in place instead of scrolling.
 - **Self-update** — `grab update` replaces `yt-dlp` when a site changes,
   without touching your config or downloads.
 - **One instance** — a second download is refused instead of racing the same
   output file.
-- **Honest limits** — a playlist link uses its first video; a live stream warns
-  before recording. grab never pretends to download a whole playlist.
+- **Honest limits** — a live stream warns before recording; upcoming streams
+  are refused.
 - **`grab doctor`** — versions, tool paths, lock state and the last errors in
   one screen, with no network calls. Paste it into a bug report.
 
@@ -105,10 +118,14 @@ grab update                       # refresh yt-dlp when a site stops working
 grab                              # platform menu → paste link → quality
 grab "https://youtu.be/XXXX"      # platform detected from the link
 grab -y "https://youtu.be/XXXX"   # no menus, best quality
+grab --playlist "https://youtube.com/playlist?list=XXXX"  # every video
+grab --json -y "https://youtu.be/XXXX"  # one JSON result on stdout
 grab list                         # downloads and progress
 grab resume                       # continue every unfinished download
 grab doctor                       # versions, paths and last errors
+grab config set filename "{date} - {title}"  # output name template
 ograb llama3.2:3b                 # install an Ollama model
+ograb rm llama3.2:3b              # remove it + blobs nothing else uses
 ```
 
 ## Documentation

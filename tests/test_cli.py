@@ -1,6 +1,7 @@
 """CLI smoke tests: no network, isolated config folder."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -52,6 +53,50 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("doctor", result.stdout)
         self.assertIn("python", result.stdout)
+
+    def test_doctor_json_is_machine_readable(self) -> None:
+        result = self.run_cli("doctor", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertIn("yt-dlp", data)
+        self.assertIn("lock", data)
+
+    def test_list_json_is_machine_readable(self) -> None:
+        result = self.run_cli("list", "--json")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout), [])
+
+    def test_help_lists_p2_flags(self) -> None:
+        result = self.run_cli("--help")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("--playlist", result.stdout)
+        self.assertIn("--json", result.stdout)
+        self.assertIn("--proxy", result.stdout)
+
+    def test_config_filename_template_is_validated_and_saved(self) -> None:
+        bad = self.run_cli("config", "set", "filename", "{title} {nope}")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("unknown placeholder", bad.stdout + bad.stderr)
+
+        good = self.run_cli("config", "set", "filename", "{date} {title} [{id}]")
+        self.assertEqual(good.returncode, 0, good.stderr)
+        shown = self.run_cli("config")
+        self.assertIn("{date} {title} [{id}]", shown.stdout)
+
+    def test_config_proxy_normalizes_host_port(self) -> None:
+        result = self.run_cli("config", "set", "proxy", "127.0.0.1:8080")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shown = self.run_cli("config")
+        self.assertIn("http://127.0.0.1:8080", shown.stdout)
+
+    def test_config_check_updates_boolean(self) -> None:
+        bad = self.run_cli("config", "set", "check_updates", "maybe")
+        self.assertNotEqual(bad.returncode, 0)
+        good = self.run_cli("config", "set", "check_updates", "false")
+        self.assertEqual(good.returncode, 0, good.stderr)
+        shown = self.run_cli("config")
+        self.assertIn("check_updates", shown.stdout)
+        self.assertIn("False", shown.stdout)
 
     def test_invalid_config_is_rejected(self) -> None:
         result = self.run_cli("config", "set", "connections", "99")

@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 
 from . import state as state_store
-from .engine import DownloadError, SegmentedDownloader
+from .engine import DownloadError, SegmentedDownloader, build_opener
 from .ui import BOLD, CYAN, DIM, GREEN, RED, YELLOW, color
 from .util import APP_DIR, tool_path
 
@@ -71,9 +71,13 @@ def _setup_dir() -> Path:
     return path
 
 
-def _download(url: str, dest: Path, label: str) -> Path:
+def _download(
+    url: str, dest: Path, label: str, proxy: str | None = None
+) -> Path:
     print(color(f"\n  downloading {label} ...", CYAN))
-    SegmentedDownloader(url, dest, connections=8, label=label).run()
+    SegmentedDownloader(
+        url, dest, connections=8, label=label, proxy=proxy
+    ).run()
     return dest
 
 
@@ -128,14 +132,14 @@ def _sha256(path: Path, block: int = 1024 * 1024) -> str:
     return digest.hexdigest()
 
 
-def _fetch_text(url: str) -> str:
+def _fetch_text(url: str, proxy: str | None = None) -> str:
     last: Exception | None = None
     for attempt in range(2):
         try:
             req = urllib.request.Request(
                 url, headers={"User-Agent": "grab-setup"}
             )
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with build_opener(proxy).open(req, timeout=30) as resp:
                 return resp.read().decode("utf-8", "replace")
         except Exception as exc:  # noqa: BLE001 - network errors are expected
             last = exc
@@ -156,7 +160,7 @@ def _expected_sha256(sums: str, filename: str) -> str | None:
     return None
 
 
-def install_ytdlp(force: bool = False) -> str:
+def install_ytdlp(force: bool = False, proxy: str | None = None) -> str:
     dest = _bin_dir() / ("yt-dlp.exe" if os.name == "nt" else "yt-dlp")
     tmp = dest.with_name(dest.name + ".new")
     old = _tool_version(dest, ["--version"]) if dest.is_file() else ""
@@ -170,7 +174,7 @@ def install_ytdlp(force: bool = False) -> str:
             old = ""
 
     # verify against the checksum published with the same release
-    sums = _fetch_text(YTDLP_SUMS_URL)
+    sums = _fetch_text(YTDLP_SUMS_URL, proxy)
     expected = _expected_sha256(sums, dest.name)
     if not expected:
         raise SetupError(f"no SHA-256 entry for {dest.name} in SHA2-256SUMS")
@@ -178,7 +182,7 @@ def install_ytdlp(force: bool = False) -> str:
     # download beside the old binary, then swap - an interrupted update keeps
     # the working copy instead of leaving a half-written exe in its place.
     try:
-        _download(YTDLP_URL, tmp, "yt-dlp")
+        _download(YTDLP_URL, tmp, "yt-dlp", proxy)
         if os.name != "nt":
             tmp.chmod(0o755)
         actual = _sha256(tmp)
@@ -207,7 +211,7 @@ def install_ytdlp(force: bool = False) -> str:
     return str(dest)
 
 
-def install_ffmpeg(force: bool = False) -> str:
+def install_ffmpeg(force: bool = False, proxy: str | None = None) -> str:
     if not can_install_ffmpeg():
         raise SetupError(
             "automatic ffmpeg install is Windows-only\n"
@@ -228,7 +232,7 @@ def install_ffmpeg(force: bool = False) -> str:
         _verify(sevenzip, [], "7zr")
         print(color("  using the 7zr already downloaded", DIM))
     except SetupError:
-        _download(SEVENZIP_URL, sevenzip, "7zr")
+        _download(SEVENZIP_URL, sevenzip, "7zr", proxy)
 
     archive_ok = False
     if archive.is_file() and archive.stat().st_size > 0:
@@ -240,7 +244,7 @@ def install_ffmpeg(force: bool = False) -> str:
     if archive_ok:
         print(color("  ffmpeg archive already complete", DIM))
     else:
-        _download(FFMPEG_URL, archive, "ffmpeg")
+        _download(FFMPEG_URL, archive, "ffmpeg", proxy)
         test = subprocess.run(
             [str(sevenzip), "t", str(archive)],
             capture_output=True,
@@ -286,7 +290,11 @@ def install_ffmpeg(force: bool = False) -> str:
     return str(ffmpeg)
 
 
-def run_setup(assume_yes: bool = False, refresh: bool = False) -> int:
+def run_setup(
+    assume_yes: bool = False,
+    refresh: bool = False,
+    proxy: str | None = None,
+) -> int:
     print(color("\n  checking requirements", BOLD))
     tools = check_tools()
     for name, where in tools.items():
@@ -307,7 +315,7 @@ def run_setup(assume_yes: bool = False, refresh: bool = False) -> int:
 
     if refresh:
         try:
-            install_ytdlp(force=True)
+            install_ytdlp(force=True, proxy=proxy)
         except (SetupError, DownloadError) as exc:
             print(color(f"\n  error: {exc}", RED))
             print(
@@ -353,9 +361,9 @@ def run_setup(assume_yes: bool = False, refresh: bool = False) -> int:
 
     try:
         if "yt-dlp" in installable:
-            install_ytdlp()
+            install_ytdlp(proxy=proxy)
         if "ffmpeg" in installable:
-            install_ffmpeg()
+            install_ffmpeg(proxy=proxy)
     except (SetupError, DownloadError) as exc:
         print(color(f"\n  error: {exc}", RED))
         print(
@@ -384,7 +392,7 @@ def run_setup(assume_yes: bool = False, refresh: bool = False) -> int:
     return 0
 
 
-def run_update(what: str = "yt-dlp") -> int:
+def run_update(what: str = "yt-dlp", proxy: str | None = None) -> int:
     """Refresh a tool that grab manages. Sites change, builds age."""
     what = (what or "yt-dlp").lower()
     if what not in ("yt-dlp", "ffmpeg", "all"):
@@ -395,14 +403,14 @@ def run_update(what: str = "yt-dlp") -> int:
     print(color(f"\n  updating {what}", BOLD))
     try:
         if what in ("yt-dlp", "all"):
-            install_ytdlp(force=True)
+            install_ytdlp(force=True, proxy=proxy)
         if what in ("ffmpeg", "all"):
             if not can_install_ffmpeg():
                 print(color("  ffmpeg is managed by your package manager:", YELLOW))
                 print("    macOS: brew upgrade ffmpeg")
                 print("    Linux: sudo apt update && sudo apt install --only-upgrade ffmpeg")
             else:
-                install_ffmpeg(force=True)
+                install_ffmpeg(force=True, proxy=proxy)
     except (SetupError, DownloadError) as exc:
         print(color(f"\n  error: {exc}", RED))
         print(
