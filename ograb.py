@@ -158,19 +158,30 @@ def ollama_models_dir() -> Path:
     return Path.home() / ".ollama" / "models"
 
 
+def short_name(name: str) -> str:
+    """library/llama3.2 -> llama3.2; user/model stays user/model."""
+    return name[len("library/"):] if name.startswith("library/") else name
+
+
 def installed_models() -> list[str]:
-    out = []
-    for base in ("manifests-v2/ollama.com/library", "manifests/registry.ollama.ai/library"):
-        root = ollama_models_dir() / base
+    """Every installed model, including namespaced (user/model:tag) ones."""
+    out: set[str] = set()
+    models = ollama_models_dir()
+    for root in (
+        models / "manifests-v2" / "ollama.com",
+        models / "manifests" / "registry.ollama.ai",
+    ):
         if not root.exists():
             continue
-        for model_dir in root.iterdir():
-            if not model_dir.is_dir():
+        for path in root.rglob("*"):
+            if not path.is_file():
                 continue
-            for tag_file in model_dir.iterdir():
-                if tag_file.is_file():
-                    out.append(f"{model_dir.name}:{tag_file.name}")
-    return sorted(set(out))
+            parts = path.relative_to(root).parts
+            if len(parts) < 2:
+                continue
+            name = "/".join(parts[:-1])
+            out.add(f"{short_name(name)}:{parts[-1]}")
+    return sorted(out)
 
 
 def manifest_paths(name: str, tag: str) -> list[Path]:
@@ -420,7 +431,7 @@ def menu(cfg: dict | None = None) -> None:
 
     name, tag = split_model(ref)
     known = installed_models()
-    if f"{name.split('/', 1)[-1]}:{tag}" in known:
+    if f"{short_name(name)}:{tag}" in known:
         print(color(f"  {ref} is already installed", YELLOW))
         return
     install(name, tag, cfg)
@@ -524,7 +535,7 @@ def cmd_rm(ref: str, assume_yes: bool = False) -> int:
     except DownloadError as exc:
         print(color(f"\n  error: {exc}", RED))
         return 1
-    short = name.replace("library/", "") + ":" + tag
+    short = f"{short_name(name)}:{tag}"
     targets = [p for p in manifest_paths(name, tag) if p.is_file()]
     if not targets:
         print(color(f"\n  {short} is not installed", YELLOW))

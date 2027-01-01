@@ -464,6 +464,102 @@ class OgrabInstallTests(unittest.TestCase):
         self.assertEqual(record["status"], "done")
 
 
+class OgrabNamespacedTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.models = self.root / "models"
+        self.blobs = self.models / "blobs"
+        self.blobs.mkdir(parents=True)
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.patches = [
+            mock.patch.object(ograb, "ollama_models_dir", return_value=self.models),
+            mock.patch.object(ograb, "WORK_DIR", self.work),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self) -> None:
+        for patch in reversed(self.patches):
+            patch.stop()
+        self.tmp.cleanup()
+
+    def _write_manifest(
+        self, root: str, name: str, tag: str, digests: list[str]
+    ) -> Path:
+        data = {
+            "config": {"digest": digests[0], "size": 10},
+            "layers": [{"digest": d, "size": 10} for d in digests[1:]],
+        }
+        path = self.models / root / name / tag
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def test_installed_models_scans_namespaces_and_both_layouts(self) -> None:
+        self._write_manifest(
+            "manifests-v2/ollama.com", "library/llama3.2", "3b", ["sha256:x"]
+        )
+        self._write_manifest(
+            "manifests/registry.ollama.ai", "user/model", "1", ["sha256:y"]
+        )
+        self._write_manifest(
+            "manifests-v2/ollama.com", "org/team/model", "2", ["sha256:z"]
+        )
+        self.assertEqual(
+            ograb.installed_models(),
+            ["llama3.2:3b", "org/team/model:2", "user/model:1"],
+        )
+        self.assertEqual(ograb.split_model("user/model:1"), ("user/model", "1"))
+        self.assertEqual(ograb.short_name("user/model"), "user/model")
+
+    def test_list_json_shows_namespaced_model(self) -> None:
+        self._write_manifest(
+            "manifests/registry.ollama.ai",
+            "user/model",
+            "1",
+            ["sha256:cfg", "sha256:layer"],
+        )
+        with redirect_stdout(io.StringIO()) as buffer:
+            ograb.cmd_list(json_mode=True)
+        data = json.loads(buffer.getvalue())
+        self.assertEqual(data["installed"], [{"name": "user/model:1", "size": 20}])
+
+    def test_rm_removes_namespaced_model(self) -> None:
+        self._write_manifest(
+            "manifests/registry.ollama.ai",
+            "user/model",
+            "1",
+            ["sha256:cfg", "sha256:aaa", "sha256:shared"],
+        )
+        self._write_manifest(
+            "manifests-v2/ollama.com",
+            "user/model",
+            "1",
+            ["sha256:cfg", "sha256:aaa", "sha256:shared"],
+        )
+        self._write_manifest(
+            "manifests/registry.ollama.ai", "library/other", "1", ["sha256:shared"]
+        )
+        for digest in ("cfg", "aaa", "shared"):
+            (self.blobs / f"sha256-{digest}").write_bytes(b"x" * 10)
+
+        with redirect_stdout(io.StringIO()) as buffer:
+            code = ograb.cmd_rm("user/model:1", assume_yes=True)
+
+        self.assertEqual(code, 0)
+        self.assertIn("user/model:1", buffer.getvalue())
+        for root in ("manifests/registry.ollama.ai", "manifests-v2/ollama.com"):
+            self.assertFalse((self.models / root / "user" / "model").exists())
+        self.assertFalse((self.blobs / "sha256-cfg").exists())
+        self.assertFalse((self.blobs / "sha256-aaa").exists())
+        self.assertTrue((self.blobs / "sha256-shared").exists())
+        self.assertTrue(
+            (self.models / "manifests/registry.ollama.ai/library/other/1").is_file()
+        )
+
+
 class OgrabListJsonTests(unittest.TestCase):
     def test_list_json_shape(self) -> None:
         tmp = TemporaryDirectory()

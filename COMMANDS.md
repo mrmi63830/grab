@@ -338,7 +338,8 @@ ograb rm llama3.2:3b --yes    # no prompt
 `ograb rm` refuses when the model is not installed, scans both manifest
 layouts before deleting blobs, and keeps any blob still referenced by another
 model. It never touches the Ollama server; run `ollama list` afterwards to
-confirm.
+confirm. `ograb list` and `ograb rm` also understand namespaced models such as
+`user/model:tag`, not only `library/` models.
 
 ## 3. Run the model
 
