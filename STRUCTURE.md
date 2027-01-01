@@ -78,11 +78,12 @@ The Ollama CLI. It talks to the Ollama registry instead of yt-dlp:
 - parses `ograb`, `ograb <model>[:tag]`, `ograb list`, `ograb resume`,
   `ograb rm <model>[:tag]`, plus `--proxy URL` and `--json` (for `list`);
 - fetches the manifest from `registry.ollama.ai`, falling back to
-  `ollama.com`;
+  `ollama.com` (three attempts per host on transient network errors; HTTP 4xx
+  except 429 moves straight to the next host);
 - downloads every blob (config + layers) with the shared engine;
 - verifies each blob against its SHA-256 digest;
-- writes the manifest to both layouts Ollama uses
-  (`manifests/registry.ollama.ai/...` and `manifests-v2/ollama.com/...`);
+- writes the manifest atomically (temp file + replace) to both layouts Ollama
+  uses (`manifests/registry.ollama.ai/...` and `manifests-v2/ollama.com/...`);
 - `ograb rm` deletes the model's manifests in both layouts, scans every
   remaining manifest and deletes only blobs no other model references;
 - records progress in `%LOCALAPPDATA%\grab\ollama\`.
@@ -237,12 +238,13 @@ entry starts. The summary lists every failed entry with its error.
 
 ### `ograb <model>`
 
-1. Fetch the manifest (registry.ollama.ai, then ollama.com).
+1. Fetch the manifest (registry.ollama.ai, then ollama.com, retrying transient
+   network failures).
 2. List every blob: config + model layers; check free disk space for the bytes
    not already on disk.
 3. Download each blob into `~/.ollama/models/blobs/` with the engine.
 4. Verify the SHA-256 digest.
-5. Write the manifest in both Ollama layouts.
+5. Write the manifest atomically in both Ollama layouts.
 6. Mark the work record `done` — the model now appears in `ollama list`.
 
 ## Where to change what
@@ -268,8 +270,8 @@ entry starts. The summary lists every failed entry with its error.
   `yt-dlp` and `ffmpeg` are external programs, not Python packages.
 - **Windows-first.** Arrow-key menus use `msvcrt`; the installer writes
   `.cmd` shims. The Python code itself runs elsewhere.
-- **Safe writes.** History and chunk state are written to a temporary file and
-  then replaced, so a crash cannot leave half-written JSON.
+- **Safe writes.** History, chunk state and Ollama manifests are written to a
+  temporary file and then replaced, so a crash cannot leave half-written JSON.
 - **One download at a time.** `grab` and `ograb` share a PID lock. A lock left
   by a crashed process is detected and reused instead of blocking forever.
 - **Updates are atomic.** A new `yt-dlp` is downloaded beside the old one and

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 import threading
+import urllib.error
 import urllib.request
 from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -558,6 +560,182 @@ class OgrabNamespacedTests(unittest.TestCase):
         self.assertTrue(
             (self.models / "manifests/registry.ollama.ai/library/other/1").is_file()
         )
+
+
+class HlsFallbackTests(unittest.TestCase):
+    def test_ytdlp_stdout_goes_to_stderr_only_in_json_mode(self) -> None:
+        with TemporaryDirectory() as tmp:
+            out_tmpl = Path(tmp) / "video.%(ext)s"
+            downloaded = Path(tmp) / "video.mp4"
+            downloaded.write_bytes(b"x")
+            with mock.patch.object(grab, "ytdlp_bin", return_value="yt-dlp"):
+                with mock.patch.object(grab.subprocess, "run") as run:
+                    run.return_value = mock.Mock(returncode=0)
+                    with mock.patch.object(grab, "JSON_MODE", True):
+                        got = grab.run_ytdlp_download(
+                            "https://example.test/stream", "5", out_tmpl, {}
+                        )
+                    self.assertEqual(got, downloaded)
+                    self.assertIs(run.call_args.kwargs.get("stdout"), sys.stderr)
+
+                    run.reset_mock()
+                    with mock.patch.object(grab, "JSON_MODE", False):
+                        grab.run_ytdlp_download(
+                            "https://example.test/stream", "5", out_tmpl, {}
+                        )
+                    self.assertNotIn("stdout", run.call_args.kwargs)
+
+    def test_hls_stream_keeps_its_extension(self) -> None:
+        from grabcore.sources import Choice, Stream
+
+        class FakeState:
+            def __init__(self) -> None:
+                self.entries: dict[str, dict] = {}
+
+            def find_reusable(self, url, format_ids):
+                return None
+
+            def new_id(self) -> str:
+                return "eid123"
+
+            def get_entry(self, eid):
+                return self.entries.get(eid)
+
+            def add_entry(self, entry):
+                self.entries[entry["id"]] = dict(entry)
+                return entry
+
+            def update_entry(self, eid, **fields):
+                self.entries.setdefault(eid, {}).update(fields)
+
+        with TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "vids"
+            cfg = {
+                "dest": str(dest),
+                "connections": 2,
+                "retries": 1,
+                "proxy": None,
+                "filename": "{id} - {title}",
+            }
+            choice = Choice(
+                label="av muxed",
+                kind="av",
+                streams=[
+                    Stream(
+                        fmt={"format_id": "4", "protocol": "m3u8_native", "ext": "mp4"},
+                        kind="av",
+                    )
+                ],
+            )
+            templates: list[str] = []
+
+            def fake_ytdlp(url, format_id, out_tmpl, cfg):
+                templates.append(out_tmpl.name)
+                got = out_tmpl.with_name(
+                    out_tmpl.name.replace("%(ext)s", "mp4")
+                )
+                got.write_bytes(b"video-bytes")
+                return got
+
+            with mock.patch.object(grab, "preflight"), mock.patch.object(
+                grab, "state", FakeState()
+            ), mock.patch.object(grab, "run_ytdlp_download", side_effect=fake_ytdlp):
+                with redirect_stdout(io.StringIO()):
+                    out = grab.run_choice(
+                        "https://example.test/w/abc",
+                        {"id": "abc", "title": "Big Buck"},
+                        choice,
+                        cfg,
+                        platform="Other",
+                    )
+
+            self.assertEqual(templates, ["av.%(ext)s"])
+            self.assertEqual(out.name, "abc - Big Buck.mp4")
+            self.assertEqual(out.read_bytes(), b"video-bytes")
+
+
+class OgrabManifestTests(unittest.TestCase):
+    def test_fetch_manifest_retries_transient_failure(self) -> None:
+        manifest = {"config": {"digest": "sha256:cfg", "size": 1}, "layers": []}
+        calls: list[str] = []
+
+        def fake_get(url, headers=None, timeout=30, proxy=None):
+            calls.append(url)
+            if len(calls) == 1:
+                raise ConnectionResetError("remote closed")
+            return json.dumps(manifest).encode("utf-8")
+
+        with mock.patch.object(ograb, "http_get", side_effect=fake_get):
+            with mock.patch.object(ograb.time, "sleep") as sleep:
+                host, got = ograb.fetch_manifest("library/tiny", "1")
+
+        self.assertEqual(host, "https://registry.ollama.ai")
+        self.assertEqual(got, manifest)
+        self.assertEqual(len(calls), 2)
+        sleep.assert_called_once_with(1)
+
+    def test_fetch_manifest_does_not_retry_404_on_same_host(self) -> None:
+        calls: list[str] = []
+
+        def fake_get(url, headers=None, timeout=30, proxy=None):
+            calls.append(url)
+            raise urllib.error.HTTPError(
+                url, 404, "not found", {}, io.BytesIO(b"")
+            )
+
+        with mock.patch.object(ograb, "http_get", side_effect=fake_get):
+            with mock.patch.object(ograb.time, "sleep") as sleep:
+                with self.assertRaises(ograb.DownloadError):
+                    ograb.fetch_manifest("library/missing", "1")
+
+        self.assertEqual(len(calls), len(ograb.REGISTRIES))
+        sleep.assert_not_called()
+
+    def test_fetch_manifest_gives_up_after_retries(self) -> None:
+        with mock.patch.object(
+            ograb, "http_get", side_effect=OSError("offline")
+        ) as get:
+            with mock.patch.object(ograb.time, "sleep") as sleep:
+                with self.assertRaises(ograb.DownloadError):
+                    ograb.fetch_manifest("library/tiny", "1")
+        self.assertEqual(get.call_count, 6)  # 3 attempts x 2 registries
+        self.assertEqual(sleep.call_count, 4)
+
+
+class OgrabAtomicManifestTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.models = Path(self.tmp.name) / "models"
+        self.patch = mock.patch.object(
+            ograb, "ollama_models_dir", return_value=self.models
+        )
+        self.patch.start()
+
+    def tearDown(self) -> None:
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_write_manifests_writes_both_layouts_without_temp_files(self) -> None:
+        manifest = {"config": {"digest": "sha256:x", "size": 1}, "layers": []}
+        ograb.write_manifests("user/model", "1", manifest)
+        for target in ograb.manifest_paths("user/model", "1"):
+            self.assertEqual(
+                json.loads(target.read_text(encoding="utf-8")), manifest
+            )
+            self.assertEqual(list(target.parent.glob("*.tmp")), [])
+
+    def test_failed_replace_keeps_old_manifest_and_cleans_temp(self) -> None:
+        target = ograb.manifest_paths("library/tiny", "1")[0]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        old = {"old": True}
+        target.write_text(json.dumps(old), encoding="utf-8")
+
+        with mock.patch.object(Path, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                ograb.write_manifests("library/tiny", "1", {"new": True})
+
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), old)
+        self.assertEqual(list(target.parent.glob("*.tmp")), [])
 
 
 class OgrabListJsonTests(unittest.TestCase):

@@ -140,7 +140,10 @@ def run_ytdlp_download(url: str, format_id: str, out_tmpl: Path, cfg: dict) -> P
         cmd += ["--cookies-from-browser", cfg["cookies_from_browser"]]
     cmd += proxy_flag(cfg)
     cmd += ["-o", str(out_tmpl), url]
-    proc = subprocess.run(cmd)
+    # in --json mode stdout belongs to the final JSON document, so yt-dlp's
+    # progress must not leak onto it
+    kwargs = {"stdout": sys.stderr} if JSON_MODE else {}
+    proc = subprocess.run(cmd, **kwargs)
     if proc.returncode != 0:
         raise DownloadError("yt-dlp could not download this stream")
     stem = out_tmpl.name.split("%(ext)s")[0]
@@ -345,7 +348,7 @@ def run_choice(
             else:
                 print(color(f"  {label}: using yt-dlp (streaming manifest)", YELLOW))
                 got = run_ytdlp_download(
-                    url, stream.format_id, work / f"{stream.kind}-%(ext)s", cfg
+                    url, stream.format_id, work / f"{stream.kind}.%(ext)s", cfg
                 )
                 path = got
                 streams_plan[idx - 1]["file"] = str(got)

@@ -19,6 +19,7 @@ import re
 import shutil
 import sys
 import time
+import urllib.error
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -100,17 +101,26 @@ def split_model(ref: str) -> tuple[str, str]:
 def fetch_manifest(
     name: str, tag: str, proxy: str | None = None
 ) -> tuple[str, dict]:
-    last = None
+    last: Exception | None = None
     for host in REGISTRIES:
-        try:
-            raw = http_get(
-                f"{host}/v2/{name}/manifests/{tag}",
-                {"Accept": ACCEPT, "User-Agent": "ograb/1.0"},
-                proxy=proxy,
-            )
-            return host, json.loads(raw)
-        except Exception as exc:  # noqa: BLE001
-            last = exc
+        for attempt in range(3):
+            try:
+                raw = http_get(
+                    f"{host}/v2/{name}/manifests/{tag}",
+                    {"Accept": ACCEPT, "User-Agent": "ograb/1.0"},
+                    proxy=proxy,
+                )
+                return host, json.loads(raw)
+            except urllib.error.HTTPError as exc:
+                last = exc
+                # a missing/forbidden model will not fix itself on retry;
+                # move on to the next registry instead of sleeping
+                if 400 <= exc.code < 500 and exc.code != 429:
+                    break
+            except Exception as exc:  # noqa: BLE001 - transient network errors
+                last = exc
+            if attempt < 2:
+                time.sleep(attempt + 1)
     raise DownloadError(f"model '{name}:{tag}' not found on the registry ({last})")
 
 
@@ -389,7 +399,17 @@ def write_manifests(name: str, tag: str, manifest: dict) -> None:
     ]
     for target in targets:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(raw)
+        # write beside the target, then swap in one step: a crash mid-write can
+        # never leave a half-written manifest that Ollama would try to read.
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_bytes(raw)
+            tmp.replace(target)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 # --------------------------------------------------------------------------
