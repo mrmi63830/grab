@@ -926,26 +926,37 @@ def usage() -> None:
         f"""
   {APP} {__version__} - resumable segmented video downloader
 
-  usage:
-    grab                      choose a platform, paste a link
-    grab <url>                download (platform auto-detected)
+  usage: grab <command> [options]
+
+  download:
+    grab                      choose a platform, paste a link, pick quality
+    grab <url>                download one video (platform auto-detected)
     grab -y <url>             skip menus, take the best quality
     grab --playlist <url>     download every video in a playlist (best each)
-    grab --json <url>         machine-readable result on stdout
+    grab --json <url>         machine-readable result on stdout (logs on stderr)
     grab --proxy URL <url>    use this proxy for one command
-    grab setup                check and install yt-dlp + ffmpeg
-    grab setup --refresh      update yt-dlp while checking tools
-    grab update [target]      update yt-dlp (default), ffmpeg, or all
-    grab doctor [--json]      versions, paths and last errors
-    grab list [--json]        show downloads
+
+  manage:
+    grab list [--json]        show finished and partial downloads
     grab resume [id]          continue an incomplete download
     grab config               show settings
-    grab config set k v       e.g. grab config set connections 24
+    grab config set k v       change a setting, e.g. grab config set connections 24
+
+  setup and repair:
+    grab setup                first run: check and install yt-dlp + ffmpeg
+    grab setup --refresh      update yt-dlp while checking tools
+    grab update [target]      update yt-dlp (default), ffmpeg, or all
+    grab doctor [--json]      versions, paths and last errors - run when stuck
+
+  help:
+    grab --help               show this guide (also: grab -h, grab -help, grab help)
+    grab --version            show version number
 
   notes:
     YouTube asks which quality to grab.
     Instagram / X / Threads / Facebook / TikTok always take the best quality.
     Playlist link asks: first video, all videos, or cancel (-y takes first).
+    --json disables menus, so pair it with -y for YouTube.
     Filename template fields: {{title}} {{id}} {{platform}} {{uploader}} {{date}} {{height}}
 
   files: {config()['dest']}
@@ -1102,7 +1113,7 @@ def main(argv: list[str]) -> None:
         return
 
     cmd = argv[0].lower()
-    if cmd in ("-h", "--help", "help"):
+    if cmd in ("-h", "--help", "-help", "help"):
         usage()
         return
     if cmd in ("-v", "--version"):

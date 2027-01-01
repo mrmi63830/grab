@@ -73,6 +73,13 @@ class CliTests(unittest.TestCase):
         self.assertIn("--json", result.stdout)
         self.assertIn("--proxy", result.stdout)
 
+    def test_single_dash_help_shows_grouped_guide(self) -> None:
+        result = self.run_cli("-help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for section in ("download:", "manage:", "setup and repair:", "help:"):
+            self.assertIn(section, result.stdout)
+        self.assertIn("grab -help", result.stdout.lower())
+
     def test_config_filename_template_is_validated_and_saved(self) -> None:
         bad = self.run_cli("config", "set", "filename", "{title} {nope}")
         self.assertNotEqual(bad.returncode, 0)

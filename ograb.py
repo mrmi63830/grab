@@ -656,13 +656,21 @@ def usage() -> None:
         f"""
   {APP} {__version__} - resumable Ollama model downloader
 
-  usage:
-    ograb                    pick a model from the list
-    ograb <model>[:tag]      e.g. ograb qwen2.5:7b
-    ograb list [--json]      installed + partial models
-    ograb resume             continue partial downloads
-    ograb rm <model>[:tag]   remove a model and its unused blobs
+  usage: ograb <command> [options]
+
+  download:
+    ograb                    no model? pick one from the list
+    ograb <model>[:tag]      download a model, e.g. ograb qwen2.5:7b
     ograb --proxy URL <model>  use this proxy for one command
+
+  manage:
+    ograb list [--json]      installed models + partial downloads
+    ograb resume             continue partial downloads
+    ograb rm <model>[:tag]   remove a model and its unused blobs (--yes skips prompt)
+
+  help:
+    ograb --help             show this guide (also: ograb -h, ograb -help, ograb help)
+    ograb --version          show version number
 
   notes:
     Blobs go straight into ~/.ollama/models/blobs, so once a model finishes
@@ -737,7 +745,7 @@ def main(argv: list[str]) -> None:
         menu(cfg)
         return
     cmd = argv[0].lower()
-    if cmd in ("-h", "--help", "help"):
+    if cmd in ("-h", "--help", "-help", "help"):
         usage()
         return
     if cmd in ("-v", "--version"):

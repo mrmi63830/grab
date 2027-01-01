@@ -654,6 +654,19 @@ class HlsFallbackTests(unittest.TestCase):
             self.assertEqual(out.read_bytes(), b"video-bytes")
 
 
+class OgrabHelpTests(unittest.TestCase):
+    def test_single_dash_help_shows_grouped_guide(self) -> None:
+        buffer = io.StringIO()
+        with mock.patch.object(ograb, "load_config", return_value={}):
+            with redirect_stdout(buffer):
+                ograb.main(["-help"])
+        out = buffer.getvalue()
+        for section in ("download:", "manage:", "help:"):
+            self.assertIn(section, out)
+        self.assertIn("ograb -help", out.lower())
+        self.assertIn("ograb rm", out)
+
+
 class OgrabManifestTests(unittest.TestCase):
     def test_fetch_manifest_retries_transient_failure(self) -> None:
         manifest = {"config": {"digest": "sha256:cfg", "size": 1}, "layers": []}

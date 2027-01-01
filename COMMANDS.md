@@ -136,7 +136,8 @@ grab config set proxy none
 ## 5. Help
 
 ```powershell
-grab --help
+grab --help            # grouped guide: download, manage, setup, help
+grab -help             # same (also: grab -h, grab help)
 grab --version
 grab doctor          # versions, tool paths, lock state, last errors
 grab doctor --json   # same data as JSON
@@ -325,7 +326,7 @@ Recommended shortlist:
 | `ograb list --json` | Same data as JSON (`installed`, `partial`) |
 | `ograb resume` | Continue every partial download |
 | `ograb rm <model>[:tag]` | Remove a model: deletes its manifests, then only blobs no other model uses |
-| `ograb --help` | Usage |
+| `ograb --help` | Grouped usage guide (also `-help`, `-h`, `help`) |
 | `ograb --version` | Version |
 
 ```powershell
