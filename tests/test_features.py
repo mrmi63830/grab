@@ -322,6 +322,147 @@ class OgrabRmTests(unittest.TestCase):
             code = ograb.cmd_rm("../evil:latest", assume_yes=True)
         self.assertEqual(code, 1)
 
+    def test_rm_unions_digests_from_both_manifest_layouts(self) -> None:
+        legacy = {
+            "config": {"digest": "sha256:cfg", "size": 10},
+            "layers": [
+                {"digest": "sha256:aaa", "size": 10},
+                {"digest": "sha256:shared", "size": 10},
+            ],
+        }
+        v2 = {
+            "config": {"digest": "sha256:cfg", "size": 10},
+            "layers": [
+                {"digest": "sha256:bbb", "size": 10},
+                {"digest": "sha256:shared", "size": 10},
+            ],
+        }
+        for layout, data in (
+            ("manifests/registry.ollama.ai", legacy),
+            ("manifests-v2/ollama.com", v2),
+        ):
+            path = self.models / layout / "library/tiny/1"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data), encoding="utf-8")
+        other = self.models / "manifests" / "registry.ollama.ai" / "library/other/1"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_text(
+            json.dumps({"layers": [{"digest": "sha256:shared", "size": 10}]}),
+            encoding="utf-8",
+        )
+        for digest in ("cfg", "aaa", "bbb", "shared"):
+            (self.blobs / f"sha256-{digest}").write_bytes(b"x" * 10)
+
+        with redirect_stdout(io.StringIO()):
+            code = ograb.cmd_rm("tiny:1", assume_yes=True)
+
+        self.assertEqual(code, 0)
+        for digest in ("cfg", "aaa", "bbb"):
+            self.assertFalse((self.blobs / f"sha256-{digest}").exists(), digest)
+        self.assertTrue((self.blobs / "sha256-shared").exists())
+        self.assertFalse((self.models / "manifests" / "registry.ollama.ai" / "library/tiny").exists())
+        self.assertFalse((self.models / "manifests-v2" / "ollama.com" / "library/tiny").exists())
+
+
+class OgrabInstallTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.models = self.root / "models"
+        self.blobs = self.models / "blobs"
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.patches = [
+            mock.patch.object(ograb, "ollama_models_dir", return_value=self.models),
+            mock.patch.object(ograb, "WORK_DIR", self.work),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self) -> None:
+        for patch in reversed(self.patches):
+            patch.stop()
+        self.tmp.cleanup()
+
+    def test_install_fails_fast_when_disk_is_full(self) -> None:
+        manifest = {
+            "config": {"digest": "sha256:cfg", "size": 1000},
+            "layers": [
+                {"digest": "sha256:layer", "size": 1000, "mediaType": "application/vnd.ollama.image.model"}
+            ],
+        }
+        cfg = {"connections": 4, "retries": 2, "proxy": None}
+        with mock.patch.object(
+            ograb, "fetch_manifest", return_value=("https://registry.ollama.ai", manifest)
+        ):
+            with mock.patch.object(ograb.shutil, "disk_usage") as usage:
+                usage.return_value = mock.Mock(free=500)
+                with mock.patch.object(ograb, "SegmentedDownloader") as downloader:
+                    with redirect_stdout(io.StringIO()):
+                        with self.assertRaises(ograb.DownloadError) as ctx:
+                            ograb.install("library/tiny", "1", cfg)
+
+        self.assertIn("not enough free disk space", str(ctx.exception))
+        self.assertIn("need 2.0 KB more", str(ctx.exception))
+        downloader.assert_not_called()
+        self.assertEqual(list(self.work.glob("*.json")), [])
+        self.assertFalse(list(self.models.rglob("manifests")))
+
+    def test_install_verifies_blobs_and_writes_both_manifests(self) -> None:
+        import hashlib
+
+        cfg_bytes = b'{"model":"tiny"}'
+        layer_bytes = b"x" * 5000
+        cfg_digest = "sha256:" + hashlib.sha256(cfg_bytes).hexdigest()
+        layer_digest = "sha256:" + hashlib.sha256(layer_bytes).hexdigest()
+        manifest = {
+            "config": {"digest": cfg_digest, "size": len(cfg_bytes)},
+            "layers": [
+                {
+                    "digest": layer_digest,
+                    "size": len(layer_bytes),
+                    "mediaType": "application/vnd.ollama.image.model",
+                }
+            ],
+        }
+        payloads = {cfg_digest: cfg_bytes, layer_digest: layer_bytes}
+        downloads: list[str] = []
+
+        class FakeDownloader:
+            def __init__(self, url, path, total=None, connections=1, retries=1, progress=None, proxy=None):
+                self.url = url
+                self.path = path
+                self.total = total
+                self.progress = progress
+
+            def run(self):
+                digest = self.url.rsplit("/", 1)[-1]
+                downloads.append(digest)
+                data = payloads[digest]
+                self.path.write_bytes(data)
+                if self.progress:
+                    self.progress.add(len(data))
+                return self.path
+
+        cfg = {"connections": 4, "retries": 2, "proxy": None}
+        with mock.patch.object(
+            ograb, "fetch_manifest", return_value=("https://registry.ollama.ai", manifest)
+        ):
+            with mock.patch.object(ograb.shutil, "disk_usage") as usage:
+                usage.return_value = mock.Mock(free=10_000_000)
+                with mock.patch.object(ograb, "SegmentedDownloader", FakeDownloader):
+                    with redirect_stdout(io.StringIO()):
+                        ograb.install("library/tiny", "1", cfg)
+
+        self.assertEqual(downloads, [cfg_digest, layer_digest])
+        self.assertEqual((self.blobs / ograb.blob_rel(cfg_digest)).read_bytes(), cfg_bytes)
+        self.assertEqual((self.blobs / ograb.blob_rel(layer_digest)).read_bytes(), layer_bytes)
+        for target in ograb.manifest_paths("library/tiny", "1"):
+            self.assertTrue(target.is_file())
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), manifest)
+        record = ograb.load_work("library/tiny", "1")
+        self.assertEqual(record["status"], "done")
+
 
 class OgrabListJsonTests(unittest.TestCase):
     def test_list_json_shape(self) -> None:

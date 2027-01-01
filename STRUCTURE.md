@@ -238,7 +238,8 @@ entry starts. The summary lists every failed entry with its error.
 ### `ograb <model>`
 
 1. Fetch the manifest (registry.ollama.ai, then ollama.com).
-2. List every blob: config + model layers.
+2. List every blob: config + model layers; check free disk space for the bytes
+   not already on disk.
 3. Download each blob into `~/.ollama/models/blobs/` with the engine.
 4. Verify the SHA-256 digest.
 5. Write the manifest in both Ollama layouts.

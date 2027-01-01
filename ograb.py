@@ -256,6 +256,14 @@ def install(name: str, tag: str, cfg: dict, record: dict | None = None) -> None:
 
     # how much of this model is already on disk (complete blobs + partial ones)
     already = bytes_on_disk(blobs_dir, blobs)
+    need = max(0, total - already)
+    free = shutil.disk_usage(blobs_dir).free
+    if need > free:
+        raise DownloadError(
+            f"not enough free disk space for {short}:{tag}: "
+            f"need {human_size(need)} more, only {human_size(free)} free "
+            f"in {blobs_dir.parent}"
+        )
 
     print()
     print(color(f"  {short}:{tag}", BOLD))
@@ -522,16 +530,14 @@ def cmd_rm(ref: str, assume_yes: bool = False) -> int:
         print(color(f"\n  {short} is not installed", YELLOW))
         return 1
 
-    manifest = None
+    digests: set[str] = set()
     for target in targets:
         try:
             data = json.loads(target.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                manifest = data
-                break
         except Exception:
             continue
-    digests = manifest_digests(manifest or {})
+        if isinstance(data, dict):
+            digests |= manifest_digests(data)
     blobs_dir = ollama_models_dir() / "blobs"
     own_size = sum(
         (blobs_dir / blob_rel(d)).stat().st_size

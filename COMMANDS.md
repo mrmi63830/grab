@@ -306,6 +306,9 @@ ograb deepseek-r1:1.5b
 ograb nomic-embed-text
 ```
 
+Before downloading, `ograb` checks free disk space and stops with a clear error
+if the bytes still needed do not fit in `~/.ollama/models`.
+
 Recommended shortlist:
 
 | Model | Size | Good for |
